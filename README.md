@@ -1,0 +1,40 @@
+# ac-drift-ai-stack
+
+Assetto Corsa drift automation and telemetry stack monorepo.
+
+## Repository layout
+
+- `apps/ac-sender`: Shared memory -> UDP JSON telemetry sender
+- `apps/ac-logger`: Shared memory -> local JSONL logger
+- `packages/ac-core`: Shared modules (reader, payload, timing, env, adapters)
+- `docs`: Notes and operating procedures
+- `scripts`: Utility scripts for development and release
+
+## Quick start
+
+### 1. Sender
+
+```bash
+cd apps/ac-sender
+python sender.py
+```
+
+### 2. Logger
+
+```bash
+cd apps/ac-logger
+python logger.py
+```
+
+### 3. Env smoke test
+
+```bash
+cd apps/ac-sender
+python env_smoke.py
+```
+
+## Notes
+
+- Windows Python is required to access Assetto Corsa named shared memory.
+- Running from WSL/Linux cannot read AC shared memory directly.
+- `ac_core` is sourced from `packages/ac-core/src/ac_core`.
