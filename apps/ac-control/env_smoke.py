@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import sys
 import time
 
@@ -10,11 +11,14 @@ SHARED_PACKAGE_ROOT = REPO_ROOT / "packages" / "ac-core" / "src"
 if str(SHARED_PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(SHARED_PACKAGE_ROOT))
 
+from ac_core.adapters.vjoy_controller import create_vjoy_controller
 from ac_core.envs.ac_env import AssettoCorsaDriftEnv
 
 
 def main() -> None:
-    env = AssettoCorsaDriftEnv(control_hz=10.0)
+    use_vjoy = os.getenv("AC_USE_VJOY", "0") == "1"
+    vjoy = create_vjoy_controller(fallback_noop=True) if use_vjoy else None
+    env = AssettoCorsaDriftEnv(control_hz=10.0, vjoy=vjoy)
     try:
         obs, info = env.reset()
         print(f"reset obs shape={obs.shape}, packetId={info.get('payload', {}).get('packetId')}")
