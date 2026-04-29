@@ -1,7 +1,7 @@
 import time
 from typing import Any
 
-from ac_shared_memory import SPageFileGraphic, SPageFilePhysics
+from ac_core.ac_shared_memory import SPageFileGraphic, SPageFilePhysics
 
 
 def extract_core_fields(physics: SPageFilePhysics, graphics: SPageFileGraphic) -> dict[str, Any]:

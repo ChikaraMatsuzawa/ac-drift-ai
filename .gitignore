@@ -31,3 +31,6 @@ build/
 
 # Notebook checkpoints
 .ipynb_checkpoints/
+
+# Local artifacts
+artifacts/

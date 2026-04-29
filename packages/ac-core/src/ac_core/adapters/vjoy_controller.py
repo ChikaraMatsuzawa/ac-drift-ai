@@ -50,6 +50,9 @@ class VJoyController:
     def trigger_reset(self) -> None:
         raise NotImplementedError("Implement reset button mapping in a Windows runtime")
 
+    def release_all_inputs(self) -> None:
+        raise NotImplementedError("Implement full input release in a Windows runtime")
+
 
 def _parse_int_env(name: str, default: int) -> int:
     raw = os.getenv(name)
@@ -136,13 +139,22 @@ class PyVJoyController(VJoyController):
         press_sec = self.config.reset_press_ms / 1000.0
 
         self._joystick.set_button(self.config.reset_button_id, 1)
-        time.sleep(press_sec)
-        self._joystick.set_button(self.config.reset_button_id, 0)
+        try:
+            time.sleep(press_sec)
+        finally:
+            self._joystick.set_button(self.config.reset_button_id, 0)
 
         self._joystick.set_button(self.config.reset_button_secondary_id, 1)
-        time.sleep(press_sec)
-        self._joystick.set_button(self.config.reset_button_secondary_id, 0)
+        try:
+            time.sleep(press_sec)
+        finally:
+            self._joystick.set_button(self.config.reset_button_secondary_id, 0)
         self._last_reset_monotonic = now
+
+    def release_all_inputs(self) -> None:
+        self.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0, handbrake=0.0, shift_up=False, shift_down=False))
+        self._joystick.set_button(self.config.reset_button_id, 0)
+        self._joystick.set_button(self.config.reset_button_secondary_id, 0)
 
 
 class NoopVJoyController(VJoyController):
@@ -150,6 +162,9 @@ class NoopVJoyController(VJoyController):
         _ = action
 
     def trigger_reset(self) -> None:
+        return
+
+    def release_all_inputs(self) -> None:
         return
 
 

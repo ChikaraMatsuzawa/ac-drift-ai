@@ -3,7 +3,7 @@ import mmap
 import os
 from typing import Tuple
 
-from ac_shared_memory import (
+from ac_core.ac_shared_memory import (
     GRAPHICS_MAP_NAMES,
     PHYSICS_MAP_NAMES,
     SPageFileGraphic,

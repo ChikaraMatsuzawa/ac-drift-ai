@@ -6,6 +6,7 @@ Assetto Corsa drift automation and telemetry stack monorepo.
 
 - `apps/ac-sender`: Shared memory -> UDP JSON telemetry sender
 - `apps/ac-control`: AC control test scripts (vJoy / env reset smoke)
+- `apps/ac-train`: SAC training entrypoint and training docs
 - `apps/ac-logger`: Shared memory -> local JSONL logger
 - `packages/ac-core`: Shared modules (reader, payload, timing, env, adapters)
 - `docs`: Notes and operating procedures
@@ -48,6 +49,13 @@ cd apps/ac-control
 python reset_smoke.py
 ```
 
+### 5. SAC training
+
+```bash
+cd apps/ac-train
+python train_sac.py
+```
+
 ## Notes
 
 - Windows Python is required to access Assetto Corsa named shared memory.
@@ -57,3 +65,4 @@ python reset_smoke.py
 ## Documents
 
 - vJoy verification: `docs/vjoy-verification.md`
+- Training entrypoint notes: `apps/ac-train/README.md`

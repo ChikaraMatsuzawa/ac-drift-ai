@@ -28,21 +28,114 @@ BaseEnv = gym.Env if gym is not None else object
 class AssettoCorsaDriftEnv(BaseEnv):
     metadata = {"render_modes": []}
 
-    def __init__(self, control_hz: float = 20.0, vjoy: VJoyController | None = None):
+    def __init__(
+        self,
+        control_hz: float = 20.0,
+        vjoy: VJoyController | None = None,
+        min_episode_steps: int = 30,
+        done_hold_steps: int = 5,
+        reset_settle_sec: float = 0.2,
+        auto_exit_pit_on_reset: bool = True,
+        pit_exit_timeout_sec: float = 20.0,
+        pit_exit_throttle: float = 0.35,
+        pit_exit_steering: float = 0.0,
+        pit_exit_brake: float = 0.0,
+        pit_exit_min_speed_kmh: float = 5.0,
+        shift_up_on_reset: bool = True,
+        shift_up_press_sec: float = 0.08,
+        action_max_delta_steering: float = 0.12,
+        action_max_delta_throttle: float = 0.08,
+        action_max_delta_brake: float = 0.08,
+        penalty_pitch_weight: float = 0.08,
+        penalty_acc_g_weight: float = 0.06,
+        penalty_action_delta_weight: float = 0.05,
+        unsafe_pitch_abs_threshold: float = 0.6,
+        unsafe_acc_g_abs_threshold: float = 2.8,
+        unsafe_yaw_rate_abs_threshold: float = 3.5,
+        unsafe_termination_penalty: float = 0.8,
+        penalty_rev_match_weight: float = 0.05,
+        rev_match_hold_steps: int = 10,
+        rev_match_clutch_threshold: float = 0.6,
+        rev_match_rpm_threshold: float = 5000.0,
+        rev_match_throttle_threshold: float = 0.2,
+        rev_match_exempt_before_shift_steps: int = 3,
+        rev_match_exempt_after_shift_steps: int = 5,
+    ):
         if _IMPORT_ERROR is not None:
             raise RuntimeError("gymnasium is required to use AssettoCorsaDriftEnv") from _IMPORT_ERROR
         if control_hz <= 0:
             raise ValueError("control_hz must be greater than 0")
+        if min_episode_steps < 0:
+            raise ValueError("min_episode_steps must be >= 0")
+        if done_hold_steps < 1:
+            raise ValueError("done_hold_steps must be >= 1")
+        if reset_settle_sec < 0:
+            raise ValueError("reset_settle_sec must be >= 0")
+        if pit_exit_timeout_sec < 0:
+            raise ValueError("pit_exit_timeout_sec must be >= 0")
+        if shift_up_press_sec < 0:
+            raise ValueError("shift_up_press_sec must be >= 0")
+        if action_max_delta_steering < 0 or action_max_delta_throttle < 0 or action_max_delta_brake < 0:
+            raise ValueError("action max deltas must be >= 0")
+        if penalty_pitch_weight < 0 or penalty_acc_g_weight < 0 or penalty_action_delta_weight < 0:
+            raise ValueError("penalty weights must be >= 0")
+        if penalty_rev_match_weight < 0:
+            raise ValueError("penalty_rev_match_weight must be >= 0")
+        if unsafe_pitch_abs_threshold < 0 or unsafe_acc_g_abs_threshold < 0 or unsafe_yaw_rate_abs_threshold < 0:
+            raise ValueError("unsafe thresholds must be >= 0")
+        if unsafe_termination_penalty < 0:
+            raise ValueError("unsafe_termination_penalty must be >= 0")
+        if rev_match_hold_steps < 1:
+            raise ValueError("rev_match_hold_steps must be >= 1")
+        if rev_match_exempt_before_shift_steps < 0 or rev_match_exempt_after_shift_steps < 0:
+            raise ValueError("rev-match shift exemption steps must be >= 0")
+        if rev_match_clutch_threshold < 0 or rev_match_rpm_threshold < 0 or rev_match_throttle_threshold < 0:
+            raise ValueError("rev-match thresholds must be >= 0")
 
         self.control_hz = control_hz
         self.interval = 1.0 / control_hz
         self.vjoy = vjoy or NoopVJoyController()
+        self.min_episode_steps = min_episode_steps
+        self.done_hold_steps = done_hold_steps
+        self.reset_settle_sec = reset_settle_sec
+        self.auto_exit_pit_on_reset = auto_exit_pit_on_reset
+        self.pit_exit_timeout_sec = pit_exit_timeout_sec
+        self.pit_exit_throttle = float(np.clip(pit_exit_throttle, 0.0, 1.0))
+        self.pit_exit_steering = float(np.clip(pit_exit_steering, -1.0, 1.0))
+        self.pit_exit_brake = float(np.clip(pit_exit_brake, 0.0, 1.0))
+        self.pit_exit_min_speed_kmh = max(0.0, pit_exit_min_speed_kmh)
+        self.shift_up_on_reset = shift_up_on_reset
+        self.shift_up_press_sec = shift_up_press_sec
+        self.action_max_delta_steering = action_max_delta_steering
+        self.action_max_delta_throttle = action_max_delta_throttle
+        self.action_max_delta_brake = action_max_delta_brake
+        self.penalty_pitch_weight = penalty_pitch_weight
+        self.penalty_acc_g_weight = penalty_acc_g_weight
+        self.penalty_action_delta_weight = penalty_action_delta_weight
+        self.unsafe_pitch_abs_threshold = unsafe_pitch_abs_threshold
+        self.unsafe_acc_g_abs_threshold = unsafe_acc_g_abs_threshold
+        self.unsafe_yaw_rate_abs_threshold = unsafe_yaw_rate_abs_threshold
+        self.unsafe_termination_penalty = unsafe_termination_penalty
+        self.penalty_rev_match_weight = penalty_rev_match_weight
+        self.rev_match_hold_steps = rev_match_hold_steps
+        self.rev_match_clutch_threshold = rev_match_clutch_threshold
+        self.rev_match_rpm_threshold = rev_match_rpm_threshold
+        self.rev_match_throttle_threshold = rev_match_throttle_threshold
+        self.rev_match_exempt_before_shift_steps = rev_match_exempt_before_shift_steps
+        self.rev_match_exempt_after_shift_steps = rev_match_exempt_after_shift_steps
 
         self.action_space = spaces.Box(low=np.array([-1.0, 0.0, 0.0], dtype=np.float32), high=np.array([1.0, 1.0, 1.0], dtype=np.float32), dtype=np.float32)
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(len(OBSERVATION_KEYS),), dtype=np.float32)
 
         self._shm_physics = None
         self._shm_graphics = None
+        self._episode_steps = 0
+        self._low_motion_steps = 0
+        self._last_action = Action(steering=0.0, throttle=0.0, brake=0.0)
+        self._last_action_delta = np.zeros(3, dtype=np.float32)
+        self._rev_match_steps = 0
+        self._prev_gear = 0
+        self._shift_after_exempt_steps_left = 0
 
     def _ensure_mmap(self) -> None:
         if self._shm_physics is not None and self._shm_graphics is not None:
@@ -55,10 +148,72 @@ class AssettoCorsaDriftEnv(BaseEnv):
         physics, graphics = read_frame(self._shm_physics, self._shm_graphics)
         return build_payload(physics, graphics, "1.2", "0.1.0", "envVersion")
 
-    def _compute_reward_done(self, obs: np.ndarray) -> tuple[float, bool]:
+    def _extract_pitch_acc_g(self, payload: dict[str, Any]) -> tuple[float, float, float]:
+        phase_b = payload.get("telemetry", {}).get("phaseB", {})
+        extended = payload.get("telemetry", {}).get("extended", {})
+
+        pitch = float(phase_b.get("pitch", payload.get("pitch", 0.0)))
+        acc_g = payload.get("accG") or extended.get("accG") or [0.0, 0.0, 0.0]
+        acc_g_long_abs = abs(float(acc_g[0])) if len(acc_g) > 0 else 0.0
+        acc_g_lat_abs = abs(float(acc_g[2])) if len(acc_g) > 2 else 0.0
+        return pitch, acc_g_long_abs, acc_g_lat_abs
+
+    def _is_rev_match_state(self, payload: dict[str, Any]) -> bool:
+        clutch = abs(float(payload.get("clutch", 0.0)))
+        rpms = float(payload.get("rpms", 0.0))
+        throttle = abs(float(payload.get("gas", 0.0)))
+        return (
+            clutch >= self.rev_match_clutch_threshold
+            and rpms >= self.rev_match_rpm_threshold
+            and throttle >= self.rev_match_throttle_threshold
+        )
+
+    def _gear_from_payload(self, payload: dict[str, Any]) -> int:
+        try:
+            return int(payload.get("gear", 0))
+        except Exception:
+            return 0
+
+    def _is_rev_match_penalty_exempt(self, payload: dict[str, Any]) -> bool:
+        current_gear = self._gear_from_payload(payload)
+
+        if current_gear != self._prev_gear:
+            self._shift_after_exempt_steps_left = self.rev_match_exempt_after_shift_steps
+
+        in_post_shift_exempt = self._shift_after_exempt_steps_left > 0
+        if in_post_shift_exempt:
+            self._shift_after_exempt_steps_left -= 1
+
+        shifting_intent = self._last_action.shift_up or self._last_action.shift_down
+        in_pre_shift_exempt = shifting_intent and self.rev_match_exempt_before_shift_steps > 0
+
+        self._prev_gear = current_gear
+        return in_pre_shift_exempt or in_post_shift_exempt
+
+    def _rate_limited_action(self, action: np.ndarray) -> Action:
+        steering_target = float(np.clip(action[0], -1.0, 1.0))
+        throttle_target = float(np.clip(action[1], 0.0, 1.0))
+        brake_target = float(np.clip(action[2], 0.0, 1.0))
+
+        prev = self._last_action
+        steer_delta = float(np.clip(steering_target - prev.steering, -self.action_max_delta_steering, self.action_max_delta_steering))
+        throttle_delta = float(np.clip(throttle_target - prev.throttle, -self.action_max_delta_throttle, self.action_max_delta_throttle))
+        brake_delta = float(np.clip(brake_target - prev.brake, -self.action_max_delta_brake, self.action_max_delta_brake))
+
+        applied = Action(
+            steering=float(np.clip(prev.steering + steer_delta, -1.0, 1.0)),
+            throttle=float(np.clip(prev.throttle + throttle_delta, 0.0, 1.0)),
+            brake=float(np.clip(prev.brake + brake_delta, 0.0, 1.0)),
+        )
+        self._last_action = applied
+        self._last_action_delta = np.array([abs(steer_delta), abs(throttle_delta), abs(brake_delta)], dtype=np.float32)
+        return applied
+
+    def _compute_reward_done(self, obs: np.ndarray, payload: dict[str, Any]) -> tuple[float, bool]:
         speed = float(obs[0])
         yaw_rate = abs(float(obs[6]))
         slip_rear_avg = abs(float(obs[7]))
+        pitch, acc_g_long_abs, acc_g_lat_abs = self._extract_pitch_acc_g(payload)
 
         # Baseline reward: stable movement with some yaw and controllable rear slip.
         reward = 0.0
@@ -66,39 +221,124 @@ class AssettoCorsaDriftEnv(BaseEnv):
         reward += min(yaw_rate / 2.0, 1.0)
         reward += max(0.0, 1.0 - abs(slip_rear_avg - 0.6))
 
-        done = speed < 3.0 and yaw_rate < 0.1
+        reward -= self.penalty_pitch_weight * abs(pitch)
+        reward -= self.penalty_acc_g_weight * max(acc_g_long_abs, acc_g_lat_abs)
+        reward -= self.penalty_action_delta_weight * float(np.mean(self._last_action_delta))
+
+        if self._is_rev_match_state(payload):
+            self._rev_match_steps += 1
+        else:
+            self._rev_match_steps = 0
+
+        if self._is_rev_match_penalty_exempt(payload):
+            self._rev_match_steps = 0
+        elif self._rev_match_steps >= self.rev_match_hold_steps:
+            reward -= self.penalty_rev_match_weight * float(self._rev_match_steps - self.rev_match_hold_steps + 1)
+
+        low_motion_now = speed < 3.0 and yaw_rate < 0.1
+        if low_motion_now:
+            self._low_motion_steps += 1
+        else:
+            self._low_motion_steps = 0
+
+        done = self._episode_steps >= self.min_episode_steps and self._low_motion_steps >= self.done_hold_steps
+
+        unsafe_motion = (
+            abs(pitch) >= self.unsafe_pitch_abs_threshold
+            or acc_g_long_abs >= self.unsafe_acc_g_abs_threshold
+            or acc_g_lat_abs >= self.unsafe_acc_g_abs_threshold
+            or yaw_rate >= self.unsafe_yaw_rate_abs_threshold
+        )
+        if unsafe_motion:
+            reward -= self.unsafe_termination_penalty
+            done = True
         return reward, done
+
+    def _exit_pit_after_reset(self) -> None:
+        if not self.auto_exit_pit_on_reset:
+            return
+
+        try:
+            started = time.perf_counter()
+            while time.perf_counter() - started < self.pit_exit_timeout_sec:
+                payload = self._read_payload()
+                in_pit = bool(payload.get("isInPit") or payload.get("isInPitLane"))
+                speed_kmh = float(payload.get("speedKmh", 0.0))
+                if not in_pit and speed_kmh >= self.pit_exit_min_speed_kmh:
+                    break
+
+                self.vjoy.apply_action(
+                    Action(
+                        steering=self.pit_exit_steering,
+                        throttle=self.pit_exit_throttle,
+                        brake=self.pit_exit_brake,
+                    )
+                )
+                time.sleep(self.interval)
+        finally:
+            self.vjoy.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0))
+
+    def _shift_up_once_after_reset(self) -> None:
+        if not self.shift_up_on_reset:
+            return
+        self.vjoy.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0, shift_up=True))
+        try:
+            time.sleep(self.shift_up_press_sec)
+        finally:
+            self.vjoy.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0, shift_up=False))
+        self._shift_after_exempt_steps_left = self.rev_match_exempt_after_shift_steps
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         super().reset(seed=seed)
         _ = options
+        self._episode_steps = 0
+        self._low_motion_steps = 0
+        self._last_action = Action(steering=0.0, throttle=0.0, brake=0.0)
+        self._last_action_delta = np.zeros(3, dtype=np.float32)
+        self._rev_match_steps = 0
+        payload_pre_reset = self._read_payload()
+        self._prev_gear = self._gear_from_payload(payload_pre_reset)
+        self._shift_after_exempt_steps_left = 0
 
         self.vjoy.trigger_reset()
-        time.sleep(0.2)
+        time.sleep(self.reset_settle_sec)
+        self._shift_up_once_after_reset()
+        self._exit_pit_after_reset()
         payload = self._read_payload()
+        self._prev_gear = self._gear_from_payload(payload)
         obs = payload_to_observation(payload)
         info = {"payload": payload}
         return obs, info
 
     def step(self, action: np.ndarray):
         loop_started = time.perf_counter()
-
-        steering = float(np.clip(action[0], -1.0, 1.0))
-        throttle = float(np.clip(action[1], 0.0, 1.0))
-        brake = float(np.clip(action[2], 0.0, 1.0))
-        self.vjoy.apply_action(Action(steering=steering, throttle=throttle, brake=brake))
+        applied_action = self._rate_limited_action(action)
+        self.vjoy.apply_action(applied_action)
 
         sleep_to_rate(loop_started, self.interval)
 
         payload = self._read_payload()
         obs = payload_to_observation(payload)
-        reward, terminated = self._compute_reward_done(obs)
+        self._episode_steps += 1
+        reward, terminated = self._compute_reward_done(obs, payload)
         truncated = False
 
-        info = {"payload": payload}
+        info = {
+            "payload": payload,
+            "applied_action": {
+                "steering": applied_action.steering,
+                "throttle": applied_action.throttle,
+                "brake": applied_action.brake,
+            },
+            "applied_action_delta": self._last_action_delta.tolist(),
+        }
         return obs, reward, terminated, truncated, info
 
     def close(self):
+        try:
+            self.vjoy.release_all_inputs()
+        except Exception:
+            pass
         if self._shm_physics is not None:
             self._shm_physics.close()
             self._shm_physics = None
