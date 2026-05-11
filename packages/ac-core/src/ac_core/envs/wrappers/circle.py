@@ -35,8 +35,6 @@ class GripCircleWrapper(gym.Wrapper):
         self.current_step += 1
         
         # Override termination: Only allow stopping if we've reached our dynamic survival quota
-        # If the base env wants to terminate (e.g. at 10s), but we want to go for 15s, 
-        # we force terminated=False unless a critical failure (crash/spin) occurs.
         is_spinout = abs(float(obs[6])) > 3.0
         
         if terminated and self.current_step < self.dynamic_min_steps and not is_spinout:
@@ -68,13 +66,11 @@ class GripCircleWrapper(gym.Wrapper):
             self.success_steps_at_current_speed += 1
             if self.success_steps_at_current_speed > 2000: # Mastery required: ~200 seconds of good driving
                 self.current_target_speed = min(self.max_target_speed_kmh, self.current_target_speed + 1.0)
-                # Also increase survival requirement: +25 steps (2.5s) per level
                 self.dynamic_min_steps = min(self.max_steps - 100, self.dynamic_min_steps + 25)
                 self.success_steps_at_current_speed = 0
                 print(f"Curriculum Level Up! Speed: {self.current_target_speed:.1f} km/h, Min Steps: {self.dynamic_min_steps}")
 
         # 5. Penalties
-        # Penalty for simultaneous Gas and Brake (riding brakes)
         if throttle > 0.1 and brake > 0.1:
             penalty = -0.2 * min(throttle, brake)
         else:
@@ -91,11 +87,9 @@ class GripCircleWrapper(gym.Wrapper):
             terminated = True
             custom_reward -= 5.0
 
-        # Strengthened stopping penalty: only trigger if we've actually met the survival quota
         if terminated and speed_kmh < 3.0:
             custom_reward -= 50.0
 
-        # Max Steps Success
         if self.current_step >= self.max_steps and not terminated:
             truncated = True
             custom_reward += 50.0 

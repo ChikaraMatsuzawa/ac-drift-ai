@@ -35,7 +35,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
         min_episode_steps: int = 30,
         done_hold_steps: int = 5,
         reset_settle_sec: float = 0.2,
-        auto_exit_pit_on_reset: bool = True,
+        auto_exit_pit_on_reset: bool = False,
         pit_exit_timeout_sec: float = 20.0,
         pit_exit_throttle: float = 0.35,
         pit_exit_steering: float = 0.0,

@@ -13,7 +13,7 @@ if str(SHARED_PACKAGE_ROOT) not in sys.path:
 
 from ac_core.adapters.vjoy_controller import create_vjoy_controller
 from ac_core.envs.ac_env import AssettoCorsaDriftEnv
-from ac_core.envs.wrappers import GripCircleWrapper
+from ac_core.envs.wrappers import GripCircleWrapper, StraightLineWrapper
 
 try:
     from stable_baselines3 import SAC
@@ -105,7 +105,7 @@ def main() -> None:
     min_episode_steps = _parse_int_env("AC_ENV_MIN_EPISODE_STEPS", 100)
     done_hold_steps = _parse_int_env("AC_ENV_DONE_HOLD_STEPS", 5)
     reset_settle_sec = _parse_float_env("AC_ENV_RESET_SETTLE_SEC", 0.2)
-    auto_exit_pit_on_reset = _parse_bool_env("AC_ENV_AUTO_EXIT_PIT_ON_RESET", True)
+    auto_exit_pit_on_reset = _parse_bool_env("AC_ENV_AUTO_EXIT_PIT_ON_RESET", False)
     pit_exit_timeout_sec = _parse_float_env("AC_ENV_PIT_EXIT_TIMEOUT_SEC", 20.0)
     pit_exit_throttle = _parse_float_env("AC_ENV_PIT_EXIT_THROTTLE", 0.35)
     pit_exit_steering = _parse_float_env("AC_ENV_PIT_EXIT_STEERING", 0.0)
@@ -175,10 +175,17 @@ def main() -> None:
         rev_match_exempt_after_shift_steps=rev_match_exempt_after_shift_steps,
     )
 
-    # Wrap environment for grip circle learning phase
-    target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 40.0)
-    target_radius_m = _parse_float_env("AC_TRAIN_TARGET_RADIUS_M", 20.0)
-    env = GripCircleWrapper(env, target_speed_kmh=target_speed_kmh, target_radius_m=target_radius_m)
+    # Wrap environment based on selected task
+    task = os.getenv("AC_TRAIN_TASK", "circle").lower()
+    if task == "straight":
+        target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 40.0)
+        env = StraightLineWrapper(env, target_speed_kmh=target_speed_kmh)
+        print(f"Task: Straight Line Driving (Target: {target_speed_kmh} km/h)")
+    else:
+        target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 40.0)
+        target_radius_m = _parse_float_env("AC_TRAIN_TARGET_RADIUS_M", 20.0)
+        env = GripCircleWrapper(env, target_speed_kmh=target_speed_kmh, target_radius_m=target_radius_m)
+        print(f"Task: Steady-State Cornering (Target Speed: {target_speed_kmh} km/h, Radius: {target_radius_m} m)")
 
     monitored_env = Monitor(env, filename=str(log_dir / "monitor.csv"))
 
@@ -224,7 +231,7 @@ def main() -> None:
     )
 
     try:
-        model.learn(total_timesteps=total_timesteps, callback=callbacks, tb_log_name="sac_ac_drift")
+        model.learn(total_timesteps=total_timesteps, callback=callbacks, tb_log_name=f"sac_ac_{task}")
     finally:
         model.save(str(final_model_base))
         model.save(str(latest_model_base))
