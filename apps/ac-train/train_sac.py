@@ -13,10 +13,11 @@ if str(SHARED_PACKAGE_ROOT) not in sys.path:
 
 from ac_core.adapters.vjoy_controller import create_vjoy_controller
 from ac_core.envs.ac_env import AssettoCorsaDriftEnv
+from ac_core.envs.wrappers import GripCircleWrapper
 
 try:
     from stable_baselines3 import SAC
-    from stable_baselines3.common.callbacks import CheckpointCallback
+    from stable_baselines3.common.callbacks import CheckpointCallback, BaseCallback, CallbackList
     from stable_baselines3.common.monitor import Monitor
 except ImportError as exc:
     raise SystemExit(
@@ -56,12 +57,52 @@ def _parse_float_env(name: str, default: float) -> float:
     except ValueError as exc:
         raise SystemExit(f"{name} must be number: {raw}") from exc
 
+class InfoLoggerCallback(BaseCallback):
+    """Logs custom reward components from the info dict to TensorBoard."""
+    def __init__(self, verbose=0):
+        super().__init__(verbose)
+        self.roll_speed = 0.0
+        self.roll_yaw = 0.0
+        self.roll_grip = 0.0
+        self.roll_base = 0.0
+        self.roll_pen = 0.0
+        self.last_curriculum_speed = 0.0
+        self.step_count = 0
+
+    def _on_step(self) -> bool:
+        info = self.locals.get("infos", [{}])[0]
+        self.roll_speed += info.get("speed_reward", 0.0)
+        self.roll_yaw += info.get("yaw_reward", 0.0)
+        self.roll_grip += info.get("grip_reward", 0.0)
+        self.roll_base += info.get("base_reward", 0.0)
+        self.roll_pen += info.get("action_penalty", 0.0)
+        self.last_curriculum_speed = info.get("curriculum_target_speed", 0.0)
+        self.step_count += 1
+
+        # Log average over the episode when it ends
+        if self.locals.get("dones", [False])[0]:
+            if self.step_count > 0:
+                self.logger.record("custom_rewards/speed_reward", self.roll_speed / self.step_count)
+                self.logger.record("custom_rewards/yaw_reward", self.roll_yaw / self.step_count)
+                self.logger.record("custom_rewards/grip_reward", self.roll_grip / self.step_count)
+                self.logger.record("custom_rewards/base_reward", self.roll_base / self.step_count)
+                self.logger.record("custom_rewards/action_penalty", self.roll_pen / self.step_count)
+                self.logger.record("custom_rewards/curriculum_target_speed", self.last_curriculum_speed)
+            self.roll_speed = 0.0
+            self.roll_yaw = 0.0
+            self.roll_grip = 0.0
+            self.roll_base = 0.0
+            self.roll_pen = 0.0
+            self.step_count = 0
+        return True
+
+
 
 def main() -> None:
-    total_timesteps = _parse_int_env("AC_TRAIN_TIMESTEPS", 10_000)
-    save_freq = _parse_int_env("AC_TRAIN_SAVE_EVERY_STEPS", 5_000)
+    total_timesteps = _parse_int_env("AC_TRAIN_TIMESTEPS", 300_000)
+    save_freq = _parse_int_env("AC_TRAIN_SAVE_EVERY_STEPS", 10_000)
     control_hz = _parse_float_env("AC_TRAIN_CONTROL_HZ", 10.0)
-    min_episode_steps = _parse_int_env("AC_ENV_MIN_EPISODE_STEPS", 30)
+    min_episode_steps = _parse_int_env("AC_ENV_MIN_EPISODE_STEPS", 100)
     done_hold_steps = _parse_int_env("AC_ENV_DONE_HOLD_STEPS", 5)
     reset_settle_sec = _parse_float_env("AC_ENV_RESET_SETTLE_SEC", 0.2)
     auto_exit_pit_on_reset = _parse_bool_env("AC_ENV_AUTO_EXIT_PIT_ON_RESET", True)
@@ -69,7 +110,7 @@ def main() -> None:
     pit_exit_throttle = _parse_float_env("AC_ENV_PIT_EXIT_THROTTLE", 0.35)
     pit_exit_steering = _parse_float_env("AC_ENV_PIT_EXIT_STEERING", 0.0)
     pit_exit_brake = _parse_float_env("AC_ENV_PIT_EXIT_BRAKE", 0.0)
-    pit_exit_min_speed_kmh = _parse_float_env("AC_ENV_PIT_EXIT_MIN_SPEED_KMH", 5.0)
+    pit_exit_min_speed_kmh = _parse_float_env("AC_ENV_PIT_EXIT_MIN_SPEED_KMH", 15.0)
     shift_up_on_reset = _parse_bool_env("AC_ENV_SHIFT_UP_ON_RESET", True)
     shift_up_press_sec = _parse_float_env("AC_ENV_SHIFT_UP_PRESS_SEC", 0.08)
     action_max_delta_steering = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_STEERING", 0.12)
@@ -133,6 +174,12 @@ def main() -> None:
         rev_match_exempt_before_shift_steps=rev_match_exempt_before_shift_steps,
         rev_match_exempt_after_shift_steps=rev_match_exempt_after_shift_steps,
     )
+
+    # Wrap environment for grip circle learning phase
+    target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 40.0)
+    target_radius_m = _parse_float_env("AC_TRAIN_TARGET_RADIUS_M", 20.0)
+    env = GripCircleWrapper(env, target_speed_kmh=target_speed_kmh, target_radius_m=target_radius_m)
+
     monitored_env = Monitor(env, filename=str(log_dir / "monitor.csv"))
 
     checkpoint = CheckpointCallback(
@@ -142,6 +189,9 @@ def main() -> None:
         save_replay_buffer=True,
         save_vecnormalize=False,
     )
+    
+    info_logger = InfoLoggerCallback()
+    callbacks = CallbackList([checkpoint, info_logger])
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     final_model_base = model_dir / f"sac_ac_drift_final_{timestamp}"
@@ -170,10 +220,11 @@ def main() -> None:
         batch_size=batch_size,
         seed=seed,
         device=device,
+        ent_coef=0.1, # Force higher initial exploration to prevent local minima
     )
 
     try:
-        model.learn(total_timesteps=total_timesteps, callback=checkpoint, tb_log_name="sac_ac_drift")
+        model.learn(total_timesteps=total_timesteps, callback=callbacks, tb_log_name="sac_ac_drift")
     finally:
         model.save(str(final_model_base))
         model.save(str(latest_model_base))

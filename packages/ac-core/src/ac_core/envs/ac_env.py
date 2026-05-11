@@ -40,7 +40,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
         pit_exit_throttle: float = 0.35,
         pit_exit_steering: float = 0.0,
         pit_exit_brake: float = 0.0,
-        pit_exit_min_speed_kmh: float = 5.0,
+        pit_exit_min_speed_kmh: float = 35.0,
         shift_up_on_reset: bool = True,
         shift_up_press_sec: float = 0.08,
         action_max_delta_steering: float = 0.12,
@@ -254,9 +254,16 @@ class AssettoCorsaDriftEnv(BaseEnv):
             done = True
         return reward, done
 
-    def _exit_pit_after_reset(self) -> None:
+    def _auto_takeoff(self) -> None:
         if not self.auto_exit_pit_on_reset:
             return
+
+        import random
+
+        # 目標速度(km/h)とステアを毎回少し散らすことで初期状態を多様化
+        target_speed = self.pit_exit_min_speed_kmh + random.uniform(-2.0, 5.0)
+        target_steer = self.pit_exit_steering + random.uniform(-0.05, 0.05)
+        target_steer = float(np.clip(target_steer, -1.0, 1.0))
 
         try:
             started = time.perf_counter()
@@ -264,13 +271,23 @@ class AssettoCorsaDriftEnv(BaseEnv):
                 payload = self._read_payload()
                 in_pit = bool(payload.get("isInPit") or payload.get("isInPitLane"))
                 speed_kmh = float(payload.get("speedKmh", 0.0))
-                if not in_pit and speed_kmh >= self.pit_exit_min_speed_kmh:
+                
+                # ピット抜け ＆ 目標速度到達でテイクオフ完了
+                if not in_pit and speed_kmh >= target_speed:
                     break
+
+                # 速度の簡易P制御 (足りないならアクセルを強め、出すぎなら抜く)
+                speed_err = target_speed - speed_kmh
+                throttle = self.pit_exit_throttle
+                if speed_err > 10.0:
+                    throttle = min(1.0, throttle * 1.5)
+                elif speed_err < 0.0:
+                    throttle = 0.0
 
                 self.vjoy.apply_action(
                     Action(
-                        steering=self.pit_exit_steering,
-                        throttle=self.pit_exit_throttle,
+                        steering=target_steer,
+                        throttle=float(np.clip(throttle, 0.0, 1.0)),
                         brake=self.pit_exit_brake,
                     )
                 )
@@ -303,7 +320,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
         self.vjoy.trigger_reset()
         time.sleep(self.reset_settle_sec)
         self._shift_up_once_after_reset()
-        self._exit_pit_after_reset()
+        self._auto_takeoff()
         payload = self._read_payload()
         self._prev_gear = self._gear_from_payload(payload)
         obs = payload_to_observation(payload)
