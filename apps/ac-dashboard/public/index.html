@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AC Telemetry Live Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+        }
+        .glass {
+            background: rgba(30, 41, 59, 0.7);
+            backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .mono {
+            font-family: 'JetBrains Mono', monospace;
+        }
+        .status-pill {
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 600;
+        }
+        .glow-red { box-shadow: 0 0 15px rgba(239, 68, 68, 0.5); }
+        .glow-green { box-shadow: 0 0 15px rgba(34, 197, 94, 0.5); }
+        .gauge-container {
+            position: relative;
+            width: 100%;
+            height: 120px;
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 md:p-8">
+    <header class="mb-8 flex justify-between items-center">
+        <div>
+            <h1 class="text-3xl font-bold bg-gradient-to-r from-blue-400 to-emerald-400 bg-clip-text text-transparent">
+                AC Telemetry <span class="font-light text-slate-400">Live</span>
+            </h1>
+            <p class="text-slate-400 text-sm mt-1 flex items-center">
+                <i data-lucide="activity" class="w-4 h-4 mr-2 text-emerald-400 animate-pulse"></i>
+                Monitoring: <span id="filename" class="ml-1 text-slate-300 italic">ac_telemetry_...</span>
+            </p>
+        </div>
+        <div class="flex gap-4">
+            <div class="glass px-4 py-2 rounded-xl flex items-center">
+                <div class="w-2 h-2 rounded-full bg-emerald-500 mr-2 animate-pulse"></div>
+                <span class="text-sm font-medium">LIVE</span>
+            </div>
+            <button onclick="window.location.reload()" class="glass p-2 rounded-xl hover:bg-slate-700 transition-colors">
+                <i data-lucide="refresh-cw" class="w-5 h-5"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <!-- Speed & RPM Row -->
+        <div class="md:col-span-1 glass p-6 rounded-3xl flex flex-col justify-center items-center">
+            <span class="text-slate-400 text-sm uppercase font-bold tracking-wider mb-2">Speed</span>
+            <div class="text-6xl font-black mono mb-1" id="val-speed">0</div>
+            <span class="text-slate-500 font-bold">KM/H</span>
+            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-6 overflow-hidden">
+                <div id="speed-bar" class="h-full bg-blue-500 transition-all duration-200" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <div class="md:col-span-1 glass p-6 rounded-3xl flex flex-col justify-center items-center">
+            <span class="text-slate-400 text-sm uppercase font-bold tracking-wider mb-2">RPM</span>
+            <div class="text-6xl font-black mono mb-1 text-emerald-400" id="val-rpm">0</div>
+            <span class="text-slate-500 font-bold">REV/MIN</span>
+            <div class="w-full bg-slate-800 h-1.5 rounded-full mt-6 overflow-hidden">
+                <div id="rpm-bar" class="h-full bg-emerald-500 transition-all duration-200" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <div class="md:col-span-1 glass p-6 rounded-3xl flex flex-col justify-center items-center">
+            <span class="text-slate-400 text-sm uppercase font-bold tracking-wider mb-2">Gear</span>
+            <div class="text-7xl font-black mono text-blue-400" id="val-gear">N</div>
+            <div class="mt-4 flex gap-2">
+                <span id="flag-pit" class="status-pill bg-slate-800 text-slate-500">PIT</span>
+                <span id="flag-limiter" class="status-pill bg-slate-800 text-slate-500">LIMITER</span>
+            </div>
+        </div>
+
+        <div class="md:col-span-1 glass p-6 rounded-3xl flex flex-col justify-center items-center">
+            <span class="text-slate-400 text-sm uppercase font-bold tracking-wider mb-2">Inputs</span>
+            <div class="w-full space-y-4 mt-2">
+                <div>
+                    <div class="flex justify-between text-xs mb-1 px-1">
+                        <span class="text-slate-400 uppercase font-bold">Gas</span>
+                        <span class="mono" id="val-gas">0%</span>
+                    </div>
+                    <div class="w-full bg-slate-800 h-3 rounded-full overflow-hidden border border-white/5">
+                        <div id="gas-bar" class="h-full bg-emerald-500" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div>
+                    <div class="flex justify-between text-xs mb-1 px-1">
+                        <span class="text-slate-400 uppercase font-bold">Brake</span>
+                        <span class="mono" id="val-brake">0%</span>
+                    </div>
+                    <div class="w-full bg-slate-800 h-3 rounded-full overflow-hidden border border-white/5">
+                        <div id="brake-bar" class="h-full bg-red-500" style="width: 0%"></div>
+                    </div>
+                </div>
+                <div>
+                    <div class="flex justify-between text-xs mb-1 px-1">
+                        <span class="text-slate-400 uppercase font-bold">Steer</span>
+                        <span class="mono" id="val-steer">0°</span>
+                    </div>
+                    <div class="relative w-full bg-slate-800 h-3 rounded-full overflow-hidden border border-white/5">
+                        <div id="steer-bar" class="absolute h-full bg-blue-400 transition-all duration-100" style="left: 50%; width: 0%"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Charts Row -->
+        <div class="md:col-span-3 glass p-6 rounded-3xl h-[400px]">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-lg font-bold flex items-center">
+                    <i data-lucide="trending-up" class="w-5 h-5 mr-2 text-blue-400"></i>
+                    Last 10 Seconds Performance
+                </h2>
+                <div class="flex gap-4 text-xs font-bold text-slate-500">
+                    <span class="flex items-center"><div class="w-2 h-2 rounded-full bg-blue-500 mr-1"></div> Speed</span>
+                    <span class="flex items-center"><div class="w-2 h-2 rounded-full bg-emerald-500 mr-1"></div> RPM</span>
+                </div>
+            </div>
+            <div class="h-[320px] relative">
+                <canvas id="performanceChart"></canvas>
+            </div>
+        </div>
+
+        <!-- G-Force and Tyres -->
+        <div class="md:col-span-1 glass p-6 rounded-3xl h-[400px] flex flex-col">
+            <h2 class="text-lg font-bold mb-4 flex items-center">
+                <i data-lucide="crosshair" class="w-5 h-5 mr-2 text-emerald-400"></i>
+                G-Force
+            </h2>
+            <div class="flex-grow flex items-center justify-center relative">
+                <div class="w-48 h-48 rounded-full border-2 border-slate-700/50 relative flex items-center justify-center">
+                    <div class="absolute w-full h-[1px] bg-slate-700/50"></div>
+                    <div class="absolute h-full w-[1px] bg-slate-700/50"></div>
+                    <div class="w-32 h-32 rounded-full border border-slate-800"></div>
+                    <div class="w-16 h-16 rounded-full border border-slate-800"></div>
+                    <!-- The G-Dot -->
+                    <div id="g-dot" class="absolute w-4 h-4 bg-emerald-400 rounded-full glow-green transition-all duration-100" style="transform: translate(0, 0)"></div>
+                </div>
+            </div>
+            <div class="mt-4 grid grid-cols-2 gap-4 text-center">
+                <div class="glass bg-slate-900/50 rounded-xl p-2">
+                    <span class="text-[10px] text-slate-500 block uppercase font-bold">Lat G</span>
+                    <span id="val-lat-g" class="mono font-bold">0.00</span>
+                </div>
+                <div class="glass bg-slate-900/50 rounded-xl p-2">
+                    <span class="text-[10px] text-slate-500 block uppercase font-bold">Lon G</span>
+                    <span id="val-lon-g" class="mono font-bold">0.00</span>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <footer class="mt-8 text-center text-slate-500 text-xs">
+        &copy; 2026 AC-Drift-AI Dashboard • Connected to Local Telemetry Hub
+    </footer>
+
+    <script>
+        // Initialize Lucide icons
+        lucide.createIcons();
+
+        const ctx = document.getElementById('performanceChart').getContext('2d');
+        const performanceChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: 'Speed (km/h)',
+                        data: [],
+                        borderColor: '#3b82f6',
+                        backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                        borderWidth: 3,
+                        pointRadius: 0,
+                        tension: 0.4,
+                        fill: true,
+                        yAxisID: 'y'
+                    },
+                    {
+                        label: 'RPM',
+                        data: [],
+                        borderColor: '#10b981',
+                        backgroundColor: 'rgba(16, 185, 129, 0.05)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        tension: 0.4,
+                        yAxisID: 'y1'
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: { mode: 'index', intersect: false },
+                plugins: { legend: { display: false } },
+                scales: {
+                    x: {
+                        grid: { color: 'rgba(255,255,255,0.05)' },
+                        ticks: { color: '#64748b', maxTicksLimit: 10 }
+                    },
+                    y: {
+                        type: 'linear',
+                        display: true,
+                        position: 'left',
+                        grid: { color: 'rgba(255,255,255,0.05)' },
+                        ticks: { color: '#3b82f6' },
+                        min: 0,
+                        max: 250
+                    },
+                    y1: {
+                        type: 'linear',
+                        display: true,
+                        position: 'right',
+                        grid: { drawOnChartArea: false },
+                        ticks: { color: '#10b981' },
+                        min: 0,
+                        max: 9000
+                    }
+                }
+            }
+        });
+
+        async function updateDashboard() {
+            try {
+                const response = await fetch('/api/telemetry');
+                const data = await response.json();
+                if (!data || data.length === 0) return;
+
+                const latest = data[data.length - 1];
+                
+                // Update basic values
+                document.getElementById('val-speed').innerText = Math.round(latest.speedKmh);
+                document.getElementById('speed-bar').style.width = Math.min(100, (latest.speedKmh / 250) * 100) + '%';
+                
+                document.getElementById('val-rpm').innerText = Math.round(latest.rpms);
+                document.getElementById('rpm-bar').style.width = Math.min(100, (latest.rpms / 9000) * 100) + '%';
+                
+                document.getElementById('val-gear').innerText = latest.gear === 0 ? 'R' : (latest.gear === 1 ? 'N' : latest.gear - 1);
+                
+                document.getElementById('val-gas').innerText = Math.round(latest.gas * 100) + '%';
+                document.getElementById('gas-bar').style.width = (latest.gas * 100) + '%';
+                
+                document.getElementById('val-brake').innerText = Math.round(latest.brake * 100) + '%';
+                document.getElementById('brake-bar').style.width = (latest.brake * 100) + '%';
+                
+                const steerPercent = (latest.steerAngle / 450) * 100;
+                document.getElementById('val-steer').innerText = Math.round(latest.steerAngle) + '°';
+                document.getElementById('steer-bar').style.left = '50%';
+                document.getElementById('steer-bar').style.width = Math.abs(steerPercent/2) + '%';
+                if (steerPercent < 0) {
+                    document.getElementById('steer-bar').style.transform = 'translateX(-100%)';
+                } else {
+                    document.getElementById('steer-bar').style.transform = 'translateX(0)';
+                }
+
+                // Status Flags
+                const pit = document.getElementById('flag-pit');
+                if (latest.isInPit) {
+                    pit.classList.add('bg-blue-500', 'text-white');
+                    pit.classList.remove('bg-slate-800', 'text-slate-500');
+                } else {
+                    pit.classList.remove('bg-blue-500', 'text-white');
+                    pit.classList.add('bg-slate-800', 'text-slate-500');
+                }
+
+                // G-Force (accG: [Lat, Vert, Lon])
+                const latG = latest.accG[0];
+                const lonG = latest.accG[2];
+                document.getElementById('val-lat-g').innerText = latG.toFixed(2);
+                document.getElementById('val-lon-g').innerText = lonG.toFixed(2);
+                
+                const gX = Math.min(Math.max(latG * 24, -96), 96);
+                const gY = Math.min(Math.max(-lonG * 24, -96), 96); // Lon is inverted for display
+                document.getElementById('g-dot').style.transform = `translate(${gX}px, ${gY}px)`;
+
+                // Update Chart
+                // Use last 100 points or filtered by time
+                const last10s = data.slice(-200);
+                performanceChart.data.labels = last10s.map(d => d.currentTime);
+                performanceChart.data.datasets[0].data = last10s.map(d => d.speedKmh);
+                performanceChart.data.datasets[1].data = last10s.map(d => d.rpms);
+                performanceChart.update('none'); // No animation for performance
+
+            } catch (error) {
+                console.error('Failed to fetch telemetry:', error);
+            }
+        }
+
+        // Poll every 200ms
+        setInterval(updateDashboard, 200);
+        updateDashboard();
+    </script>
+</body>
+</html>

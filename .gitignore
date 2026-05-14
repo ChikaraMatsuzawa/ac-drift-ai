@@ -32,5 +32,12 @@ build/
 # Notebook checkpoints
 .ipynb_checkpoints/
 
-# Local artifacts
+# Local artifacts (models, TensorBoard logs, telemetry)
 artifacts/
+
+# AI assistant conversation artifacts
+brain/
+.agents/
+
+# Generated plot images
+*.png
