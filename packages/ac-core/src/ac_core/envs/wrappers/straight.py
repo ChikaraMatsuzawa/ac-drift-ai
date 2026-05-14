@@ -1,3 +1,9 @@
+"""Gymnasium wrapper that shapes rewards for constant-speed straight-line driving.
+
+Designed to wrap ThrottleOnlyWrapper + AssettoCorsaDriftEnv(raw_mode=True).
+The base env emits only the action-smoothness penalty; this wrapper owns
+all speed and directional reward shaping.
+"""
 import gymnasium as gym
 import numpy as np
 
@@ -27,40 +33,46 @@ class StraightLineWrapper(gym.Wrapper):
         yaw_rate = float(obs[6])
         lateral_vel = float(obs[8])
 
-        # 1. Speed Reward (Exponential)
-        speed_reward = float(np.exp(-((speed_kmh - self.target_speed_kmh)**2) / 50.0))
+        # 1. Speed reward — Gaussian bell centred on target speed.
+        # Sigma=10 gives a sharp peak while still rewarding near-target speeds.
+        sigma = 10.0
+        speed_reward = float(np.exp(-0.5 * ((speed_kmh - self.target_speed_kmh) / sigma) ** 2))
         
-        # 2. Straightness Reward (Encourage zero yaw, lateral velocity and steering)
-        # We use exponentials to have a sharp peak at zero.
-        yaw_reward = float(np.exp(-(yaw_rate**2) / 0.05))
-        lat_v_reward = float(np.exp(-(lateral_vel**2) / 0.1))
-        steer_reward = float(np.exp(-(steer**2) / 0.02))
+        # 2. Yaw reward — penalise any rotation around the vertical axis.
+        yaw_reward = float(np.exp(-0.5 * (yaw_rate / 0.5) ** 2))
+
+        # 3. Combine: speed dominates (80%), direction is secondary (20%).
+        custom_reward = speed_reward * 0.8 + yaw_reward * 0.2
         
-        # 3. Weighted Base Reward
-        base_reward = (speed_reward * 0.5) + (yaw_reward * 0.2) + (lat_v_reward * 0.2) + (steer_reward * 0.1)
+        # 4a. Low-speed penalty — discourages stopping while not yet stalled.
+        if speed_kmh < 10.0:
+            low_speed_penalty = 0.5 * (1.0 - speed_kmh / 10.0)
+            custom_reward -= low_speed_penalty
+        
+        # 4b. Overspeed penalty — heavy but no termination, so the agent
+        #     learns to brake rather than simply dying.
+        if speed_kmh > 60.0:
+            overspeed_penalty = 1.0 + (speed_kmh - 60.0) * 0.1
+            custom_reward -= overspeed_penalty
 
-        # 4. Action Penalties (pass through from base env)
-        custom_reward = base_reward
-        if reward < 0:
-            custom_reward += float(reward)
-
-        # 5. Termination Logic
-        # Terminate if we stop or spin/turn too much
+        # 5. Termination logic: spin-out or prolonged standstill.
         is_spinout = abs(yaw_rate) > 2.0
-        is_stopped = speed_kmh < 10.0 and self.current_step > 50
+        is_stopped = speed_kmh < 5.0 and self.current_step > 150
         
         if (is_spinout or is_stopped) and not terminated:
             terminated = True
-            custom_reward -= 10.0
 
         if self.current_step >= self.max_steps and not terminated:
             truncated = True
-            custom_reward += 50.0
+
+        # 6. Sum wrapper reward with base env reward (action-smoothness penalty).
+        final_reward = custom_reward + reward
 
         # Info for logging
         info["speed_reward"] = speed_reward
         info["yaw_reward"] = yaw_reward
-        info["base_reward"] = base_reward
+        info["action_penalty"] = info.get("action_penalty", 0.0)
+        info["base_reward"] = custom_reward
         info["target_speed_kmh"] = self.target_speed_kmh
 
-        return obs, custom_reward, terminated, truncated, info
+        return obs, final_reward, terminated, truncated, info
