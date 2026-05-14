@@ -1,3 +1,22 @@
+"""Base Gymnasium environment for the Assetto Corsa drift-control stack.
+
+Architecture
+------------
+AssettoCorsaDriftEnv reads AC shared memory (physics + graphics), converts it
+to a fixed observation vector, applies rate-limited actions via vJoy, and
+computes a reward signal.
+
+Two reward modes are supported:
+
+* **Standard mode** (``raw_mode=False``): The full drift-oriented reward
+  (speed + yaw + rear-slip) is computed here. Used by GripCircleWrapper.
+* **Raw mode** (``raw_mode=True``): Only the action-smoothness penalty is
+  emitted; all other reward logic is delegated to a task wrapper such as
+  StraightLineWrapper. This eliminates reward double-counting.
+
+In both modes the env also performs stall detection and signals termination
+when the vehicle has been stationary for ``done_hold_steps`` consecutive steps.
+"""
 from __future__ import annotations
 
 import time
@@ -44,11 +63,11 @@ class AssettoCorsaDriftEnv(BaseEnv):
         shift_up_on_reset: bool = True,
         shift_up_press_sec: float = 0.08,
         action_max_delta_steering: float = 0.12,
-        action_max_delta_throttle: float = 0.08,
-        action_max_delta_brake: float = 0.08,
-        penalty_pitch_weight: float = 0.08,
-        penalty_acc_g_weight: float = 0.06,
-        penalty_action_delta_weight: float = 0.05,
+        action_max_delta_throttle: float = 1.0,
+        action_max_delta_brake: float = 1.0,
+        penalty_pitch_weight: float = 0.0,
+        penalty_acc_g_weight: float = 0.0,
+        penalty_action_delta_weight: float = 0.1,
         unsafe_pitch_abs_threshold: float = 0.6,
         unsafe_acc_g_abs_threshold: float = 2.8,
         unsafe_yaw_rate_abs_threshold: float = 3.5,
@@ -60,6 +79,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
         rev_match_throttle_threshold: float = 0.2,
         rev_match_exempt_before_shift_steps: int = 3,
         rev_match_exempt_after_shift_steps: int = 5,
+        raw_mode: bool = False,
     ):
         if _IMPORT_ERROR is not None:
             raise RuntimeError("gymnasium is required to use AssettoCorsaDriftEnv") from _IMPORT_ERROR
@@ -123,6 +143,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
         self.rev_match_throttle_threshold = rev_match_throttle_threshold
         self.rev_match_exempt_before_shift_steps = rev_match_exempt_before_shift_steps
         self.rev_match_exempt_after_shift_steps = rev_match_exempt_after_shift_steps
+        self.raw_mode = raw_mode
 
         self.action_space = spaces.Box(low=np.array([-1.0, 0.0, 0.0], dtype=np.float32), high=np.array([1.0, 1.0, 1.0], dtype=np.float32), dtype=np.float32)
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(len(OBSERVATION_KEYS),), dtype=np.float32)
@@ -210,12 +231,37 @@ class AssettoCorsaDriftEnv(BaseEnv):
         return applied
 
     def _compute_reward_done(self, obs: np.ndarray, payload: dict[str, Any]) -> tuple[float, bool]:
+        """Compute reward and termination flag for the current step.
+
+        Stall detection runs unconditionally in both modes: if the vehicle
+        speed stays below 3 km/h and yaw rate below 0.1 rad/s for
+        ``done_hold_steps`` consecutive steps (after the grace period
+        ``min_episode_steps``), the episode is terminated.
+
+        In raw_mode the function returns only the quadratic action-smoothness
+        penalty so that the wrapping task can own all reward shaping.
+        """
         speed = float(obs[0])
         yaw_rate = abs(float(obs[6]))
-        slip_rear_avg = abs(float(obs[7]))
         pitch, acc_g_long_abs, acc_g_lat_abs = self._extract_pitch_acc_g(payload)
 
-        # Baseline reward: stable movement with some yaw and controllable rear slip.
+        # Stall detection — active in both modes.
+        low_motion_now = speed < 3.0 and yaw_rate < 0.1
+        if low_motion_now:
+            self._low_motion_steps += 1
+        else:
+            self._low_motion_steps = 0
+        stall_done = self._episode_steps >= self.min_episode_steps and self._low_motion_steps >= self.done_hold_steps
+
+        if self.raw_mode:
+            # Delegate all reward/termination logic to the task wrapper.
+            # Return only the action-smoothness penalty so it remains in scope
+            # for wrappers that log it via info["action_penalty"].
+            action_penalty = self.penalty_action_delta_weight * float(np.mean(np.square(self._last_action_delta)))
+            return -action_penalty, stall_done
+
+        # Standard drift-mode reward: speed progress + yaw + rear-slip.
+        slip_rear_avg = abs(float(obs[7]))
         reward = 0.0
         reward += min(speed / 60.0, 1.0)
         reward += min(yaw_rate / 2.0, 1.0)
@@ -223,7 +269,8 @@ class AssettoCorsaDriftEnv(BaseEnv):
 
         reward -= self.penalty_pitch_weight * abs(pitch)
         reward -= self.penalty_acc_g_weight * max(acc_g_long_abs, acc_g_lat_abs)
-        reward -= self.penalty_action_delta_weight * float(np.mean(self._last_action_delta))
+        # Quadratic action-delta penalty discourages jerky inputs.
+        reward -= self.penalty_action_delta_weight * float(np.mean(np.square(self._last_action_delta)))
 
         if self._is_rev_match_state(payload):
             self._rev_match_steps += 1
@@ -235,14 +282,6 @@ class AssettoCorsaDriftEnv(BaseEnv):
         elif self._rev_match_steps >= self.rev_match_hold_steps:
             reward -= self.penalty_rev_match_weight * float(self._rev_match_steps - self.rev_match_hold_steps + 1)
 
-        low_motion_now = speed < 3.0 and yaw_rate < 0.1
-        if low_motion_now:
-            self._low_motion_steps += 1
-        else:
-            self._low_motion_steps = 0
-
-        done = self._episode_steps >= self.min_episode_steps and self._low_motion_steps >= self.done_hold_steps
-
         unsafe_motion = (
             abs(pitch) >= self.unsafe_pitch_abs_threshold
             or acc_g_long_abs >= self.unsafe_acc_g_abs_threshold
@@ -251,16 +290,21 @@ class AssettoCorsaDriftEnv(BaseEnv):
         )
         if unsafe_motion:
             reward -= self.unsafe_termination_penalty
-            done = True
-        return reward, done
+            stall_done = True
+        return reward, stall_done
 
     def _auto_takeoff(self) -> None:
+        """Drive the car out of the pit lane at the start of each episode.
+
+        The target speed and steering are randomized slightly each reset to
+        diversify the initial state distribution.
+        """
         if not self.auto_exit_pit_on_reset:
             return
 
         import random
 
-        # 目標速度(km/h)とステアを毎回少し散らすことで初期状態を多様化
+        # Slightly randomize exit speed and angle to diversify initial states.
         target_speed = self.pit_exit_min_speed_kmh + random.uniform(-2.0, 5.0)
         target_steer = self.pit_exit_steering + random.uniform(-0.05, 0.05)
         target_steer = float(np.clip(target_steer, -1.0, 1.0))
@@ -271,12 +315,12 @@ class AssettoCorsaDriftEnv(BaseEnv):
                 payload = self._read_payload()
                 in_pit = bool(payload.get("isInPit") or payload.get("isInPitLane"))
                 speed_kmh = float(payload.get("speedKmh", 0.0))
-                
-                # ピット抜け ＆ 目標速度到達でテイクオフ完了
+
+                # Exit condition: car is out of pit and has reached target speed.
                 if not in_pit and speed_kmh >= target_speed:
                     break
 
-                # 速度の簡易P制御 (足りないならアクセルを強め、出すぎなら抜く)
+                # Simple proportional throttle control.
                 speed_err = target_speed - speed_kmh
                 throttle = self.pit_exit_throttle
                 if speed_err > 10.0:
@@ -348,6 +392,7 @@ class AssettoCorsaDriftEnv(BaseEnv):
                 "brake": applied_action.brake,
             },
             "applied_action_delta": self._last_action_delta.tolist(),
+            "action_penalty": self.penalty_action_delta_weight * float(np.mean(np.square(self._last_action_delta))),
         }
         return obs, reward, terminated, truncated, info
 
