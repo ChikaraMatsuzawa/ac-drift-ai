@@ -84,6 +84,7 @@ python scripts/plot_learning_curve.py
 | `straight` | Constant-speed straight-line driving | 1-D (throttle only) | `ThrottleOnly` → `StraightLine` → `NormalizeObs` |
 | `circle` | Grip-based circular driving with curriculum | 2-D (steer + pedal) | `OnePedal` → `GripCircle` → `NormalizeObs` |
 | `drift` | Drift-based circular driving with curriculum | 2-D (steer + pedal) | `OnePedal` → `DriftCircle` → `NormalizeObs` |
+| `circuit` | Circuit lap-based driving | 3-D (steer, gas, brake) | `CircuitLap` → `NormalizeObs` |
 
 > **Circle task tip:** The 2-D action space and curriculum learning require more training time.
 > Start with `AC_TRAIN_TIMESTEPS=500000` or more and monitor curriculum level-ups in the console output.
@@ -98,8 +99,10 @@ python scripts/plot_learning_curve.py
 | `ThrottleOnlyWrapper` | Reduces action space to 1-D throttle |
 | `OnePedalWrapper` | Merges gas/brake into a single signed axis |
 | `StraightLineWrapper` | Gaussian speed reward + yaw penalty + termination logic |
+| `BaseTrackingWrapper` | Base class for path-tracking tasks, computes CTE, heading error, and previews |
 | `GripCircleWrapper` | Circular driving reward with curriculum learning |
 | `DriftCircleWrapper` | Drift-based circular driving with slip angle & countersteer rewards |
+| `CircuitLapWrapper` | Circuit lap-based driving reward with progress tracking and safety termination |
 | `NormalizeObservationWrapper` | Fixed-range per-feature scaling to prevent NN input explosion |
 
 ## Key environment variables
