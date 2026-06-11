@@ -41,6 +41,8 @@ def main() -> None:
         if index + 1 < pulses:
             time.sleep(interval_sec)
 
+    # Allow time for vJoy driver to process the last button release packet before exiting
+    time.sleep(0.5)
     print("reset smoke test completed")
 
 
