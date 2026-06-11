@@ -251,7 +251,8 @@
                 document.getElementById('val-rpm').innerText = Math.round(latest.rpms);
                 document.getElementById('rpm-bar').style.width = Math.min(100, (latest.rpms / 9000) * 100) + '%';
                 
-                document.getElementById('val-gear').innerText = latest.gear === 0 ? 'R' : (latest.gear === 1 ? 'N' : latest.gear - 1);
+                // Gear mapping: -1 -> 'R', 0 -> 'N', 1+ -> actual gear number
+                document.getElementById('val-gear').innerText = latest.gear === -1 ? 'R' : (latest.gear === 0 ? 'N' : latest.gear);
                 
                 document.getElementById('val-gas').innerText = Math.round(latest.gas * 100) + '%';
                 document.getElementById('gas-bar').style.width = (latest.gas * 100) + '%';
@@ -259,8 +260,10 @@
                 document.getElementById('val-brake').innerText = Math.round(latest.brake * 100) + '%';
                 document.getElementById('brake-bar').style.width = (latest.brake * 100) + '%';
                 
-                const steerPercent = (latest.steerAngle / 450) * 100;
-                document.getElementById('val-steer').innerText = Math.round(latest.steerAngle) + '°';
+                // Steer Angle mapping: steerAngle is normalized [-1.0, 1.0] -> scale to [-450, 450] degrees
+                const steerDegrees = latest.steerAngle * 450;
+                const steerPercent = latest.steerAngle * 100;
+                document.getElementById('val-steer').innerText = Math.round(steerDegrees) + '°';
                 document.getElementById('steer-bar').style.left = '50%';
                 document.getElementById('steer-bar').style.width = Math.abs(steerPercent/2) + '%';
                 if (steerPercent < 0) {

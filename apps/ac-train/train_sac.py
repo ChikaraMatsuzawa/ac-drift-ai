@@ -16,10 +16,12 @@ from ac_core.adapters.vjoy_controller import create_vjoy_controller
 from ac_core.envs.ac_env import AssettoCorsaDriftEnv
 from ac_core.envs.wrappers import (
     GripCircleWrapper,
+    DriftCircleWrapper,
     StraightLineWrapper,
     OnePedalWrapper,
     ThrottleOnlyWrapper,
     NormalizeObservationWrapper,
+    CircuitLapWrapper,
 )
 
 try:
@@ -72,9 +74,20 @@ class InfoLoggerCallback(BaseCallback):
         self.roll_speed = 0.0
         self.roll_yaw = 0.0
         self.roll_grip = 0.0
+        self.roll_drift_angle = 0.0
+        self.roll_countersteer = 0.0
         self.roll_base = 0.0
         self.roll_pen = 0.0
         self.last_curriculum_speed = 0.0
+        self.last_body_slip_deg = 0.0
+        self.last_target_slip_deg = 0.0
+        
+        # Lap driving metrics
+        self.roll_progress_reward = 0.0
+        self.roll_cte_penalty = 0.0
+        self.roll_heading_penalty = 0.0
+        self.last_normalized_pos = 0.0
+        
         self.step_count = 0
 
     def _on_step(self) -> bool:
@@ -82,9 +95,22 @@ class InfoLoggerCallback(BaseCallback):
         self.roll_speed += info.get("speed_reward", 0.0)
         self.roll_yaw += info.get("yaw_reward", 0.0)
         self.roll_grip += info.get("grip_reward", 0.0)
+        self.roll_drift_angle += info.get("drift_angle_reward", 0.0)
+        self.roll_countersteer += info.get("countersteer_reward", 0.0)
         self.roll_base += info.get("base_reward", 0.0)
         self.roll_pen += info.get("action_penalty", 0.0)
         self.last_curriculum_speed = info.get("curriculum_target_speed", 0.0)
+        self.last_body_slip_deg = info.get("body_slip_angle_deg", 0.0)
+        self.last_target_slip_deg = info.get("target_slip_deg", 0.0)
+        
+        # Lap driving tracking
+        lap_info = info.get("lap_tracking", {})
+        self.roll_progress_reward += lap_info.get("progress_reward", 0.0)
+        self.roll_cte_penalty += lap_info.get("cte_penalty", 0.0)
+        self.roll_heading_penalty += lap_info.get("heading_penalty", 0.0)
+        if "normalized_pos" in lap_info:
+            self.last_normalized_pos = lap_info.get("normalized_pos", 0.0)
+            
         self.step_count += 1
 
         # Flush averages to TensorBoard at the end of each episode.
@@ -93,14 +119,36 @@ class InfoLoggerCallback(BaseCallback):
                 self.logger.record("custom_rewards/speed_reward", self.roll_speed / self.step_count)
                 self.logger.record("custom_rewards/yaw_reward", self.roll_yaw / self.step_count)
                 self.logger.record("custom_rewards/grip_reward", self.roll_grip / self.step_count)
+                self.logger.record("custom_rewards/drift_angle_reward", self.roll_drift_angle / self.step_count)
+                self.logger.record("custom_rewards/countersteer_reward", self.roll_countersteer / self.step_count)
                 self.logger.record("custom_rewards/base_reward", self.roll_base / self.step_count)
                 self.logger.record("custom_rewards/action_penalty", self.roll_pen / self.step_count)
                 self.logger.record("custom_rewards/curriculum_target_speed", self.last_curriculum_speed)
+                self.logger.record("custom_rewards/body_slip_angle_deg", self.last_body_slip_deg)
+                self.logger.record("custom_rewards/target_slip_deg", self.last_target_slip_deg)
+                
+                # Circuit lap metrics
+                self.logger.record("custom_rewards/lap_progress_reward", self.roll_progress_reward / self.step_count)
+                self.logger.record("custom_rewards/lap_cte_penalty", self.roll_cte_penalty / self.step_count)
+                self.logger.record("custom_rewards/lap_heading_penalty", self.roll_heading_penalty / self.step_count)
+                self.logger.record("custom_rewards/lap_normalized_pos", self.last_normalized_pos)
+                
             self.roll_speed = 0.0
             self.roll_yaw = 0.0
             self.roll_grip = 0.0
+            self.roll_drift_angle = 0.0
+            self.roll_countersteer = 0.0
             self.roll_base = 0.0
             self.roll_pen = 0.0
+            self.last_body_slip_deg = 0.0
+            self.last_target_slip_deg = 0.0
+            
+            # Reset circuit lap metrics
+            self.roll_progress_reward = 0.0
+            self.roll_cte_penalty = 0.0
+            self.roll_heading_penalty = 0.0
+            self.last_normalized_pos = 0.0
+            
             self.step_count = 0
         return True
 
@@ -121,9 +169,9 @@ def main() -> None:
     pit_exit_min_speed_kmh = _parse_float_env("AC_ENV_PIT_EXIT_MIN_SPEED_KMH", 35.0)
     shift_up_on_reset = _parse_bool_env("AC_ENV_SHIFT_UP_ON_RESET", True)
     shift_up_press_sec = _parse_float_env("AC_ENV_SHIFT_UP_PRESS_SEC", 0.08)
-    action_max_delta_steering = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_STEERING", 0.12)
-    action_max_delta_throttle = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_THROTTLE", 1.0)
-    action_max_delta_brake = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_BRAKE", 1.0)
+    action_max_delta_steering = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_STEERING", 0.06)
+    action_max_delta_throttle = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_THROTTLE", 0.2)
+    action_max_delta_brake = _parse_float_env("AC_ENV_ACTION_MAX_DELTA_BRAKE", 0.2)
     penalty_pitch_weight = _parse_float_env("AC_ENV_PENALTY_PITCH_WEIGHT", 0.0)
     penalty_acc_g_weight = _parse_float_env("AC_ENV_PENALTY_ACC_G_WEIGHT", 0.0)
     penalty_action_delta_weight = _parse_float_env("AC_ENV_PENALTY_ACTION_DELTA_WEIGHT", 0.5)
@@ -144,6 +192,15 @@ def main() -> None:
     use_vjoy = _parse_bool_env("AC_USE_VJOY", True)
     device = os.getenv("AC_TRAIN_DEVICE", "auto")
 
+    # Generalization parameters (grip circle and drift circle).
+    generalize = _parse_bool_env("AC_TRAIN_GENERALIZE", False)
+    speed_range_min = _parse_float_env("AC_TRAIN_SPEED_RANGE_MIN", 20.0)
+    speed_range_max = _parse_float_env("AC_TRAIN_SPEED_RANGE_MAX", 50.0)
+    radius_range_min = _parse_float_env("AC_TRAIN_RADIUS_RANGE_MIN", 15.0)
+    radius_range_max = _parse_float_env("AC_TRAIN_RADIUS_RANGE_MAX", 35.0)
+    max_lateral_g = _parse_float_env("AC_TRAIN_MAX_LATERAL_G", 1.0)
+    target_slip_deg = _parse_float_env("AC_TRAIN_TARGET_SLIP_DEG", 15.0)
+
     model_dir = Path(os.getenv("AC_TRAIN_MODEL_DIR", str(REPO_ROOT / "artifacts" / "models" / "sac")))
     log_dir = Path(os.getenv("AC_TRAIN_LOG_DIR", str(REPO_ROOT / "artifacts" / "logs" / "sac")))
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -153,6 +210,8 @@ def main() -> None:
 
     # Determine task early so raw_mode can be set at env construction time
     task = os.getenv("AC_TRAIN_TASK", "circle").strip().lower()
+    if task not in ("straight", "circle", "drift", "circuit"):
+        raise SystemExit(f"Unknown AC_TRAIN_TASK: {task!r}. Must be 'straight', 'circle', 'drift', or 'circuit'.")
 
     env = AssettoCorsaDriftEnv(
         control_hz=control_hz,
@@ -185,9 +244,12 @@ def main() -> None:
         rev_match_throttle_threshold=rev_match_throttle_threshold,
         rev_match_exempt_before_shift_steps=rev_match_exempt_before_shift_steps,
         rev_match_exempt_after_shift_steps=rev_match_exempt_after_shift_steps,
-        # straight task delegates all reward logic to StraightLineWrapper.
-        raw_mode=(task == "straight"),
+        # straight task and circuit task delegate all reward logic to wrappers.
+        raw_mode=(task in ("straight", "circuit")),
     )
+
+    # Determine if this is a 2-D task (shared action space for circle & drift).
+    is_2d_task = task in ("circle", "drift")
     
     # Wrap environment based on selected task.
     if task == "straight":
@@ -198,13 +260,71 @@ def main() -> None:
         # Fixed-range normalisation prevents neural-net input explosion.
         env = NormalizeObservationWrapper(env)
         print(f"Task: Straight Line Driving - Throttle Only (Target: {target_speed_kmh} km/h)")
+    elif task == "circuit":
+        # 3-D action space (steering, throttle, brake)
+        waypoints_file = os.getenv("AC_TRAIN_WAYPOINTS_FILE", "monza_fast_lane.csv")
+        progress_weight = _parse_float_env("AC_TRAIN_PROGRESS_WEIGHT", 1.0)
+        cte_penalty_weight = _parse_float_env("AC_TRAIN_CTE_PENALTY_WEIGHT", 0.05)
+        heading_penalty_weight = _parse_float_env("AC_TRAIN_HEADING_PENALTY_WEIGHT", 0.5)
+        
+        env = CircuitLapWrapper(
+            env,
+            waypoints_file=waypoints_file,
+            progress_weight=progress_weight,
+            cte_penalty_weight=cte_penalty_weight,
+            heading_penalty_weight=heading_penalty_weight,
+        )
+        env = NormalizeObservationWrapper(env)
+        print(f"Task: Circuit Lap Driving - 3D Controls (Waypoints: {waypoints_file})")
+    elif task == "drift":
+        # 2-D longitudinal control for drift-circle task.
+        env = OnePedalWrapper(env)
+        target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 50.0)
+        target_radius_m = _parse_float_env("AC_TRAIN_TARGET_RADIUS_M", 20.0)
+        env = DriftCircleWrapper(
+            env,
+            target_speed_kmh=target_speed_kmh,
+            target_radius_m=target_radius_m,
+            randomize=generalize,
+            speed_range=(speed_range_min, speed_range_max),
+            radius_range=(radius_range_min, radius_range_max),
+            max_lateral_g=max_lateral_g,
+            target_slip_deg=target_slip_deg,
+        )
+        env = NormalizeObservationWrapper(env)
+        if generalize:
+            print(
+                f"Task: Generalized Drift Cornering "
+                f"(Speed: {speed_range_min}-{speed_range_max} km/h, "
+                f"Radius: {radius_range_min}-{radius_range_max} m, "
+                f"Max Lateral G: {max_lateral_g})"
+            )
+        else:
+            print(f"Task: Drift Cornering (Target Speed: {target_speed_kmh} km/h, Radius: {target_radius_m} m)")
     else:
-        # 2-D longitudinal control for circular/drift tasks.
+        # 2-D longitudinal control for grip-circle task.
         env = OnePedalWrapper(env)
         target_speed_kmh = _parse_float_env("AC_TRAIN_TARGET_SPEED_KMH", 40.0)
         target_radius_m = _parse_float_env("AC_TRAIN_TARGET_RADIUS_M", 20.0)
-        env = GripCircleWrapper(env, target_speed_kmh=target_speed_kmh, target_radius_m=target_radius_m)
-        print(f"Task: Steady-State Cornering (Target Speed: {target_speed_kmh} km/h, Radius: {target_radius_m} m)")
+        env = GripCircleWrapper(
+            env,
+            target_speed_kmh=target_speed_kmh,
+            target_radius_m=target_radius_m,
+            randomize=generalize,
+            speed_range=(speed_range_min, speed_range_max),
+            radius_range=(radius_range_min, radius_range_max),
+            max_lateral_g=max_lateral_g,
+        )
+        env = NormalizeObservationWrapper(env)
+        if generalize:
+            print(
+                f"Task: Generalized Grip Cornering "
+                f"(Speed: {speed_range_min}-{speed_range_max} km/h, "
+                f"Radius: {radius_range_min}-{radius_range_max} m, "
+                f"Max Lateral G: {max_lateral_g})"
+            )
+        else:
+            print(f"Task: Steady-State Cornering (Target Speed: {target_speed_kmh} km/h, Radius: {target_radius_m} m)")
 
     monitored_env = Monitor(env, filename=str(log_dir / "monitor.csv"))
 
@@ -241,7 +361,7 @@ def main() -> None:
     resume_model_path_str = os.getenv("AC_TRAIN_RESUME_MODEL", "")
     resume_model_path = Path(resume_model_path_str) if resume_model_path_str else None
 
-    if resume_model_path and resume_model_path.exists() and task != "straight":
+    if resume_model_path and resume_model_path.exists() and is_2d_task:
         print(f"Resuming from model: {resume_model_path}")
         model = SAC.load(
             str(resume_model_path),
@@ -253,9 +373,9 @@ def main() -> None:
         if resume_model_path_str and not (resume_model_path and resume_model_path.exists()):
             print(f"Warning: AC_TRAIN_RESUME_MODEL not found: {resume_model_path_str}")
         if task == "straight":
-            print("Task is 'straight' (1-D action space) — starting fresh.")
+            print("Task is 'straight' (1-D action space) - starting fresh.")
         else:
-            print("No resume model specified — starting fresh.")
+            print("No resume model specified - starting fresh.")
         model = SAC(
             "MlpPolicy",
             monitored_env,

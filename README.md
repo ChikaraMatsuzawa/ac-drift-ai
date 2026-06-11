@@ -82,7 +82,14 @@ python scripts/plot_learning_curve.py
 | Value | Description | Action Space | Wrapper Stack |
 |-------|-------------|--------------|---------------|
 | `straight` | Constant-speed straight-line driving | 1-D (throttle only) | `ThrottleOnly` → `StraightLine` → `NormalizeObs` |
-| `circle` | Grip-based circular driving with curriculum | 2-D (steer + pedal) | `OnePedal` → `GripCircle` |
+| `circle` | Grip-based circular driving with curriculum | 2-D (steer + pedal) | `OnePedal` → `GripCircle` → `NormalizeObs` |
+| `drift` | Drift-based circular driving with curriculum | 2-D (steer + pedal) | `OnePedal` → `DriftCircle` → `NormalizeObs` |
+
+> **Circle task tip:** The 2-D action space and curriculum learning require more training time.
+> Start with `AC_TRAIN_TIMESTEPS=500000` or more and monitor curriculum level-ups in the console output.
+
+> **Drift task tip:** Use `AC_TRAIN_RESUME_MODEL` to transfer-learn from a trained grip circle model.
+> This dramatically speeds up convergence since the agent already knows basic steering and throttle control.
 
 ## Environment wrappers (`packages/ac-core/src/ac_core/envs/wrappers/`)
 
@@ -92,6 +99,7 @@ python scripts/plot_learning_curve.py
 | `OnePedalWrapper` | Merges gas/brake into a single signed axis |
 | `StraightLineWrapper` | Gaussian speed reward + yaw penalty + termination logic |
 | `GripCircleWrapper` | Circular driving reward with curriculum learning |
+| `DriftCircleWrapper` | Drift-based circular driving with slip angle & countersteer rewards |
 | `NormalizeObservationWrapper` | Fixed-range per-feature scaling to prevent NN input explosion |
 
 ## Key environment variables
