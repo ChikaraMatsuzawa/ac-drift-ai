@@ -248,8 +248,8 @@ def main() -> None:
         raw_mode=(task in ("straight", "circuit")),
     )
 
-    # Determine if this is a 2-D task (shared action space for circle & drift).
-    is_2d_task = task in ("circle", "drift")
+    # Determine if this is a 2-D task (shared action space for circle, drift, & circuit).
+    is_2d_task = task in ("circle", "drift", "circuit")
     
     # Wrap environment based on selected task.
     if task == "straight":
@@ -261,7 +261,8 @@ def main() -> None:
         env = NormalizeObservationWrapper(env)
         print(f"Task: Straight Line Driving - Throttle Only (Target: {target_speed_kmh} km/h)")
     elif task == "circuit":
-        # 3-D action space (steering, throttle, brake)
+        # 2-D action space (steering, accel_brake) using OnePedalWrapper
+        env = OnePedalWrapper(env)
         waypoints_file = os.getenv("AC_TRAIN_WAYPOINTS_FILE", "monza_fast_lane.csv")
         progress_weight = _parse_float_env("AC_TRAIN_PROGRESS_WEIGHT", 1.0)
         cte_penalty_weight = _parse_float_env("AC_TRAIN_CTE_PENALTY_WEIGHT", 0.05)
@@ -275,7 +276,7 @@ def main() -> None:
             heading_penalty_weight=heading_penalty_weight,
         )
         env = NormalizeObservationWrapper(env)
-        print(f"Task: Circuit Lap Driving - 3D Controls (Waypoints: {waypoints_file})")
+        print(f"Task: Circuit Lap Driving - 2D Controls (Waypoints: {waypoints_file})")
     elif task == "drift":
         # 2-D longitudinal control for drift-circle task.
         env = OnePedalWrapper(env)
