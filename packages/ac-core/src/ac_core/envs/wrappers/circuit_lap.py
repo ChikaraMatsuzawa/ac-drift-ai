@@ -122,16 +122,18 @@ class CircuitLapWrapper(BaseTrackingWrapper):
         custom_reward = progress_reward - cte_penalty - heading_penalty - action_penalty
         termination_reason = None
 
-        # 5a. コースアウト終了判定
+        # 5a. コースアウト終了判定 (ピットレーン内にいる場合は判定をバイパス)
+        in_pit = bool(payload.get("isInPit") or payload.get("isInPitLane"))
         idx = self.last_wp_idx
         w_left = float(self.wp_wall_left[idx])
         w_right = float(self.wp_wall_right[idx])
 
-        # cte > 0 は右側へのズレ、cte < 0 は左側へのズレ
-        if self.cte > (w_right + self.wall_margin) or self.cte < -(w_left + self.wall_margin):
-            terminated = True
-            custom_reward -= 50.0
-            termination_reason = "out_of_bounds"
+        if not in_pit:
+            # cte > 0 は右側へのズレ、cte < 0 は左側へのズレ
+            if self.cte > (w_right + self.wall_margin) or self.cte < -(w_left + self.wall_margin):
+                terminated = True
+                custom_reward -= 50.0
+                termination_reason = "out_of_bounds"
 
         # 5b. 逆走終了判定 (heading_err が 90度を超えた状態が 10ステップ継続)
         if abs(self.heading_err) > (np.pi / 2.0):
