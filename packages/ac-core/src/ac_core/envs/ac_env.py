@@ -37,7 +37,13 @@ else:
 from ac_core.adapters.vjoy_controller import Action, NoopVJoyController, VJoyController
 from ac_core.observation import OBSERVATION_KEYS, payload_to_observation
 from ac_core.payload import build_payload
-from ac_core.reader import open_graphics_mmap, open_physics_mmap, read_frame
+from ac_core.reader import (
+    open_graphics_mmap,
+    open_physics_mmap,
+    open_static_mmap,
+    read_frame,
+    read_static_frame,
+)
 from ac_core.timing import sleep_to_rate
 
 
@@ -62,9 +68,9 @@ class AssettoCorsaDriftEnv(BaseEnv):
         pit_exit_min_speed_kmh: float = 35.0,
         shift_up_on_reset: bool = True,
         shift_up_press_sec: float = 0.08,
-        action_max_delta_steering: float = 0.12,
-        action_max_delta_throttle: float = 1.0,
-        action_max_delta_brake: float = 1.0,
+        action_max_delta_steering: float = 0.06,
+        action_max_delta_throttle: float = 0.2,
+        action_max_delta_brake: float = 0.2,
         penalty_pitch_weight: float = 0.0,
         penalty_acc_g_weight: float = 0.0,
         penalty_action_delta_weight: float = 0.1,
@@ -150,6 +156,8 @@ class AssettoCorsaDriftEnv(BaseEnv):
 
         self._shm_physics = None
         self._shm_graphics = None
+        self._shm_static = None
+        self.track_spline_length = 0.0
         self._episode_steps = 0
         self._low_motion_steps = 0
         self._last_action = Action(steering=0.0, throttle=0.0, brake=0.0)
@@ -159,10 +167,16 @@ class AssettoCorsaDriftEnv(BaseEnv):
         self._shift_after_exempt_steps_left = 0
 
     def _ensure_mmap(self) -> None:
-        if self._shm_physics is not None and self._shm_graphics is not None:
+        if self._shm_physics is not None and self._shm_graphics is not None and self._shm_static is not None:
             return
-        self._shm_physics, _ = open_physics_mmap()
-        self._shm_graphics, _ = open_graphics_mmap()
+        if self._shm_physics is None:
+            self._shm_physics, _ = open_physics_mmap()
+        if self._shm_graphics is None:
+            self._shm_graphics, _ = open_graphics_mmap()
+        if self._shm_static is None:
+            self._shm_static, _ = open_static_mmap()
+            static_frame = read_static_frame(self._shm_static)
+            self.track_spline_length = float(static_frame.trackSplineLength)
 
     def _read_payload(self) -> dict[str, Any]:
         self._ensure_mmap()
@@ -407,3 +421,6 @@ class AssettoCorsaDriftEnv(BaseEnv):
         if self._shm_graphics is not None:
             self._shm_graphics.close()
             self._shm_graphics = None
+        if self._shm_static is not None:
+            self._shm_static.close()
+            self._shm_static = None

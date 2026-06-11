@@ -6,8 +6,10 @@ from typing import Tuple
 from ac_core.ac_shared_memory import (
     GRAPHICS_MAP_NAMES,
     PHYSICS_MAP_NAMES,
+    STATIC_MAP_NAMES,
     SPageFileGraphic,
     SPageFilePhysics,
+    SPageFileStatic,
 )
 
 
@@ -36,8 +38,16 @@ def open_graphics_mmap() -> tuple[mmap.mmap, str]:
     return open_named_mmap(GRAPHICS_MAP_NAMES, ctypes.sizeof(SPageFileGraphic))
 
 
+def open_static_mmap() -> tuple[mmap.mmap, str]:
+    return open_named_mmap(STATIC_MAP_NAMES, ctypes.sizeof(SPageFileStatic))
+
+
 def read_frame(shm_physics: mmap.mmap, shm_graphics: mmap.mmap) -> Tuple[SPageFilePhysics, SPageFileGraphic]:
     # Use buffer_copy to avoid exported-buffer lifecycle issues when closing mmap.
     physics = SPageFilePhysics.from_buffer_copy(shm_physics)
     graphics = SPageFileGraphic.from_buffer_copy(shm_graphics)
     return physics, graphics
+
+
+def read_static_frame(shm_static: mmap.mmap) -> SPageFileStatic:
+    return SPageFileStatic.from_buffer_copy(shm_static)

@@ -22,6 +22,9 @@ def extract_core_fields(physics: SPageFilePhysics, graphics: SPageFileGraphic) -
         "bestTime": graphics.bestTime,
         "isInPit": graphics.isInPit,
         "isInPitLane": graphics.isInPitLane,
+        "normalizedCarPosition": round(graphics.normalizedCarPosition, 5),
+        "carCoordinates": [round(v, 4) for v in graphics.carCoordinates],
+        "distanceTraveled": round(graphics.distanceTraveled, 2),
     }
 
 
