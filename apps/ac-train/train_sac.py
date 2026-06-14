@@ -267,6 +267,7 @@ def main() -> None:
         progress_weight = _parse_float_env("AC_TRAIN_PROGRESS_WEIGHT", 1.0)
         cte_penalty_weight = _parse_float_env("AC_TRAIN_CTE_PENALTY_WEIGHT", 0.05)
         heading_penalty_weight = _parse_float_env("AC_TRAIN_HEADING_PENALTY_WEIGHT", 0.5)
+        wall_margin = _parse_float_env("AC_TRAIN_WALL_MARGIN", 1.0)
         
         env = CircuitLapWrapper(
             env,
@@ -274,6 +275,7 @@ def main() -> None:
             progress_weight=progress_weight,
             cte_penalty_weight=cte_penalty_weight,
             heading_penalty_weight=heading_penalty_weight,
+            wall_margin=wall_margin,
         )
         env = NormalizeObservationWrapper(env)
         print(f"Task: Circuit Lap Driving - 2D Controls (Waypoints: {waypoints_file})")
@@ -370,6 +372,24 @@ def main() -> None:
             tensorboard_log=str(log_dir),
             device=device,
         )
+        
+        # Load corresponding replay buffer if exists
+        model_name = resume_model_path.name
+        buffer_path = None
+        if "ckpt" in model_name and "_steps.zip" in model_name:
+            buffer_name = model_name.replace("ckpt", "ckpt_replay_buffer").replace(".zip", ".pkl")
+            buffer_path = resume_model_path.parent / buffer_name
+        else:
+            # Fallback
+            possible_buffer = resume_model_path.with_suffix(".pkl")
+            if possible_buffer.exists():
+                buffer_path = possible_buffer
+                
+        if buffer_path and buffer_path.exists():
+            print(f"Loading replay buffer from: {buffer_path}")
+            model.load_replay_buffer(str(buffer_path))
+        else:
+            print(f"Warning: Replay buffer not found or could not be resolved for {resume_model_path}")
     else:
         if resume_model_path_str and not (resume_model_path and resume_model_path.exists()):
             print(f"Warning: AC_TRAIN_RESUME_MODEL not found: {resume_model_path_str}")

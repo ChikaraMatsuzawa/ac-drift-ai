@@ -9,17 +9,20 @@ def find_nearest_waypoint(
     waypoints: np.ndarray,
     last_idx: int = 0,
     search_window: int = 100,
+    force_local: bool = False,
 ) -> int:
     """車両位置から最も近いウェイポイントのインデックスを返す。
 
-    計算不可を軽減するため、前回のインデックスの近傍を局所探索し、
+    計算負荷を軽減するため、前回のインデックスの近傍を局所探索し、
     見つからない場合は全探索にフォールバックする。
+    環状コースの末尾と先頭の跨ぎ（コントロールライン）を考慮したインデックス循環をサポート。
 
     Args:
         car_pos (np.ndarray): 車両の現在位置 [x, z]
         waypoints (np.ndarray): ウェイポイント配列 [N, 2] (各点 [x, z])
         last_idx (int, optional): 前回の最近傍インデックス. Defaults to 0.
         search_window (int, optional): 局所探索の窓サイズ. Defaults to 100.
+        force_local (bool, optional): Trueの場合、境界にあっても全探索フォールバックをスキップし局所探索結果を返す。
 
     Returns:
         int: 最近傍ウェイポイントのインデックス
@@ -28,20 +31,24 @@ def find_nearest_waypoint(
     if num_pts == 0:
         return 0
 
-    # 局所探索の範囲を決定
-    start = max(0, last_idx - search_window)
-    end = min(num_pts, last_idx + search_window)
+    # 局所探索のインデックス範囲を決定（循環を考慮）
+    # last_idx が端にある場合も % num_pts により正しくインデックスを循環させる
+    local_indices = np.arange(last_idx - search_window, last_idx + search_window) % num_pts
+    
+    # search_window が大きすぎて重複が発生するのを防ぐ
+    if len(local_indices) > num_pts:
+        local_indices = np.arange(num_pts)
 
     # 局所探索範囲での最小距離検索
-    local_pts = waypoints[start:end]
+    local_pts = waypoints[local_indices]
     if len(local_pts) > 0:
         dists = np.sum((local_pts - car_pos) ** 2, axis=1)
         min_local_idx = int(np.argmin(dists))
 
         # 最小値が探索範囲の両端でなければ、局所的な最小値として採用する
-        # (両端の場合は、大域的な最小値が範囲外にある可能性があるため全探索にフォールバック)
-        if min_local_idx > 0 and min_local_idx < len(dists) - 1:
-            return start + min_local_idx
+        # force_local が True の場合も、全探索を避けるため局所最小値を採用する
+        if force_local or (min_local_idx > 0 and min_local_idx < len(dists) - 1):
+            return int(local_indices[min_local_idx])
 
     # 局所探索で見つからないか境界の場合は全探索
     all_dists = np.sum((waypoints - car_pos) ** 2, axis=1)
@@ -114,7 +121,8 @@ def global_to_local(car_pos: np.ndarray, car_heading: float, target_pos: np.ndar
 
     ACの heading 基準:
       heading = 0.0 は Z軸プラス方向 (北/North)
-      時計回り (CW) に増加する (例: pi/2 は X軸プラス方向 (東/East))
+      反時計回り (CCW) に増加する (例: pi/2 は X軸マイナス方向 (西/West))
+      ※ログ実測で確認: 東向き移動時にheadingが負になる反時計回り慣習
 
     Args:
         car_pos (np.ndarray): 車両の現在位置 [x, z]
@@ -130,9 +138,11 @@ def global_to_local(car_pos: np.ndarray, car_heading: float, target_pos: np.ndar
     cos_h = np.cos(car_heading)
     sin_h = np.sin(car_heading)
 
-    # 回転行列の適用 (時計回り基準)
-    dx = dx_glob * cos_h - dz_glob * sin_h
-    dz = dx_glob * sin_h + dz_glob * cos_h
+    # 回転行列の適用 (反時計回り基準: ACのheading慣習に合わせる)
+    # 車が北(heading=0)を向いているとき: dx=dx_glob, dz=dz_glob (変化なし)
+    # 車が西(heading=+pi/2)を向いているとき: 北方向が右(+dx)になる
+    dx = dx_glob * cos_h + dz_glob * sin_h
+    dz = -dx_glob * sin_h + dz_glob * cos_h
 
     return np.array([dx, dz], dtype=np.float32)
 
@@ -155,7 +165,8 @@ def generate_circle_waypoints(
     Returns:
         dict[str, np.ndarray]: ウェイポイントデータの辞書
     """
-    # 2pi から 0 へ減少する角度配列を作成（時計回り進行）
+    # ACのheading は反時計回り正（数学的慣習）: 北(Z+)=0, 西(X-)=+pi/2, 東(X+)=-pi/2
+    # atan2(-dX, dZ) で同じ符号規則を再現する。
     angles = np.linspace(2 * np.pi, 0.0, num_points, endpoint=False)
     x = center[0] + radius * np.sin(angles)
     z = center[1] + radius * np.cos(angles)

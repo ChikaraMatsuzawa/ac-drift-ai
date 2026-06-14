@@ -21,6 +21,7 @@ from ac_core.envs.wrappers import (
     OnePedalWrapper,
     ThrottleOnlyWrapper,
     NormalizeObservationWrapper,
+    CircuitLapWrapper,
 )
 
 try:
@@ -81,6 +82,18 @@ def main():
             )
             env = NormalizeObservationWrapper(env)
             print(f"Evaluation Task: Drift Cornering (Target Speed: {target_speed_kmh} km/h, Radius: {target_radius_m} m, Slip Target: {target_slip_deg} deg)")
+    elif task == "circuit":
+        env = OnePedalWrapper(base_env)
+        waypoints_file = os.getenv("AC_TRAIN_WAYPOINTS_FILE", "monza_fast_lane.csv")
+        wall_margin = float(os.getenv("AC_TRAIN_WALL_MARGIN", "1.0"))
+        
+        env = CircuitLapWrapper(
+            env,
+            waypoints_file=waypoints_file,
+            wall_margin=wall_margin,
+        )
+        env = NormalizeObservationWrapper(env)
+        print(f"Evaluation Task: Circuit Lap Driving (Waypoints: {waypoints_file})")
     else:
         env = OnePedalWrapper(base_env)
         target_speed_kmh = float(os.getenv("AC_TRAIN_TARGET_SPEED_KMH", "40.0"))

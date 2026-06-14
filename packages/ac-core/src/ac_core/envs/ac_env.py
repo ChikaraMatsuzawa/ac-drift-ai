@@ -20,6 +20,7 @@ when the vehicle has been stationary for ``done_hold_steps`` consecutive steps.
 from __future__ import annotations
 
 import time
+import math
 from typing import Any
 
 import numpy as np
@@ -356,11 +357,40 @@ class AssettoCorsaDriftEnv(BaseEnv):
     def _shift_up_once_after_reset(self) -> None:
         if not self.shift_up_on_reset:
             return
+
+        # Read current gear to check if we are already in gear
+        payload = self._read_payload()
+        initial_gear = self._gear_from_payload(payload)
+
+        # Gear values in Assetto Corsa Shared Memory: 0 = N (or R/N), 1 = 1st, 2 = 2nd...
+        # If we are already in 1st gear or higher, do nothing
+        if initial_gear >= 1:
+            return
+
         self.vjoy.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0, shift_up=True))
         try:
             time.sleep(self.shift_up_press_sec)
         finally:
             self.vjoy.apply_action(Action(steering=0.0, throttle=0.0, brake=0.0, shift_up=False))
+
+        # Dynamically wait until the gear changes to 1st gear or higher
+        # Timeout after 2.0 seconds to prevent hangs if the shift fails
+        start_wait = time.perf_counter()
+        gear_engaged = False
+        while time.perf_counter() - start_wait < 2.0:
+            payload = self._read_payload()
+            current_gear = self._gear_from_payload(payload)
+            if current_gear >= 1:  # 1st gear or higher
+                gear_engaged = True
+                break
+            time.sleep(0.02)  # Check every 20ms
+
+        wait_time = time.perf_counter() - start_wait
+        if gear_engaged:
+            print(f"[Reset Shift] Gear engaged to {current_gear} after {wait_time:.3f}s. Proceeding to takeoff.")
+        else:
+            print(f"[Reset Shift] Warning: Gear did not engage (stayed at {current_gear}) after {wait_time:.3f}s. Proceeding anyway.")
+        
         self._shift_after_exempt_steps_left = self.rev_match_exempt_after_shift_steps
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
@@ -375,8 +405,68 @@ class AssettoCorsaDriftEnv(BaseEnv):
         self._prev_gear = self._gear_from_payload(payload_pre_reset)
         self._shift_after_exempt_steps_left = 0
 
+        payload_pre = self._read_payload()
+        coords_pre = payload_pre.get("telemetry", {}).get("core", {}).get("carCoordinates", [0.0, 0.0, 0.0])
+        x_pre, z_pre = coords_pre[0], coords_pre[2]
+
         self.vjoy.trigger_reset()
+
+        # Dynamically wait until the vehicle is teleported to the start position and settles (speed < 1 km/h)
+        start_wait = time.perf_counter()
+        settled = False
+        teleported = False
+        last_coords = [x_pre, 0.0, z_pre]
+        stable_count = 0
+
+        # Wait at least a small amount of time to allow the trigger to register
         time.sleep(self.reset_settle_sec)
+
+        while time.perf_counter() - start_wait < 5.0:
+            try:
+                payload_curr = self._read_payload()
+            except Exception:
+                time.sleep(0.05)
+                continue
+
+            core = payload_curr.get("telemetry", {}).get("core", {})
+            curr_coords = core.get("carCoordinates", [0.0, 0.0, 0.0])
+            curr_x, curr_z = curr_coords[0], curr_coords[2]
+            speed_kmh = float(payload_curr.get("speedKmh", 0.0))
+
+            # Skip loading/invalid coordinates, but mark teleported as True
+            if abs(curr_x) < 0.1 and abs(curr_z) < 0.1:
+                teleported = True
+                stable_count = 0
+                time.sleep(0.05)
+                continue
+
+            # Detect teleportation (moved more than 5 meters from pre-reset coords)
+            dist_from_pre = math.sqrt((curr_x - x_pre)**2 + (curr_z - z_pre)**2)
+            if dist_from_pre > 5.0:
+                teleported = True
+
+            # Calculate movement since last check to detect when car has fully stopped
+            dist_from_last = math.sqrt((curr_x - last_coords[0])**2 + (curr_z - last_coords[2])**2)
+            last_coords = curr_coords
+
+            if dist_from_last < 0.05 and speed_kmh < 1.0:
+                # If we detected teleportation OR enough time has passed (cooldown/fallback for same-spot reset)
+                if teleported or (time.perf_counter() - start_wait > 1.5):
+                    stable_count += 1
+                    if stable_count >= 3:  # Stable for ~150ms
+                        settled = True
+                        break
+            else:
+                stable_count = 0
+
+            time.sleep(0.05)
+
+        wait_time = time.perf_counter() - start_wait
+        if settled:
+            print(f"[Reset Settle] Vehicle settled at {last_coords[0]:.2f}, {last_coords[2]:.2f} after {wait_time:.3f}s. Teleported: {teleported}")
+        else:
+            print(f"[Reset Settle] Warning: Vehicle did not settle within 5.0s. Proceeding anyway. Teleported: {teleported}")
+
         self._shift_up_once_after_reset()
         self._auto_takeoff()
         payload = self._read_payload()

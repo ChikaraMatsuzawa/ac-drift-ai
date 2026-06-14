@@ -9,8 +9,146 @@ try:
 except ImportError:
     pyvjoy = None
 
+import ctypes
+
 
 VJOY_AXIS_MAX = 32767
+
+# Windows Keyboard Codes (Virtual-Key and Scan Codes)
+VK_LCTRL = 0x11
+VK_Y = 0x59
+VK_N = 0x4E
+
+SC_LCTRL = 0x1D
+SC_Y = 0x15
+SC_N = 0x31
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    ]
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+class INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("ki", KEYBDINPUT),
+        ("mi", MOUSEINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+class INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("union", INPUT_UNION),
+    ]
+
+def _press_key(vk_code: int, scan_code: int) -> None:
+    if os.name != "nt":
+        return
+    extra = ctypes.c_ulong(0)
+    ii_ = INPUT_UNION()
+    ii_.ki = KEYBDINPUT(vk_code, scan_code, 0, 0, ctypes.pointer(extra))
+    x = INPUT(INPUT_KEYBOARD, ii_)
+    ctypes.windll.user32.SendInput(1, ctypes.pointer(x), ctypes.sizeof(x))
+
+def _release_key(vk_code: int, scan_code: int) -> None:
+    if os.name != "nt":
+        return
+    extra = ctypes.c_ulong(0)
+    ii_ = INPUT_UNION()
+    ii_.ki = KEYBDINPUT(vk_code, scan_code, KEYEVENTF_KEYUP, 0, ctypes.pointer(extra))
+    x = INPUT(INPUT_KEYBOARD, ii_)
+    ctypes.windll.user32.SendInput(1, ctypes.pointer(x), ctypes.sizeof(x))
+
+def _send_key_combination(vk_mod: int, sc_mod: int, vk_key: int, sc_key: int, press_sec: float = 0.25) -> None:
+    _press_key(vk_mod, sc_mod)
+    time.sleep(0.05)
+    _press_key(vk_key, sc_key)
+    time.sleep(press_sec)
+    _release_key(vk_key, sc_key)
+    time.sleep(0.05)
+    _release_key(vk_mod, sc_mod)
+def _focus_ac() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    
+    user32 = ctypes.windll.user32
+    
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    
+    EnumWindows = user32.EnumWindows
+    EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    EnumWindows.restype = wintypes.BOOL
+    
+    GetWindowTextW = user32.GetWindowTextW
+    GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    GetWindowTextW.restype = ctypes.c_int
+    
+    GetWindowTextLengthW = user32.GetWindowTextLengthW
+    GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    GetWindowTextLengthW.restype = ctypes.c_int
+    
+    IsWindowVisible = user32.IsWindowVisible
+    IsWindowVisible.argtypes = [wintypes.HWND]
+    IsWindowVisible.restype = wintypes.BOOL
+    
+    SetForegroundWindow = user32.SetForegroundWindow
+    SetForegroundWindow.argtypes = [wintypes.HWND]
+    SetForegroundWindow.restype = wintypes.BOOL
+    
+    ShowWindow = user32.ShowWindow
+    ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    ShowWindow.restype = wintypes.BOOL
+
+    found_hwnd = []
+
+    def foreach_window(hwnd, lParam):
+        if IsWindowVisible(hwnd):
+            length = GetWindowTextLengthW(hwnd)
+            if length > 0:
+                buff = ctypes.create_unicode_buffer(length + 1)
+                GetWindowTextW(hwnd, buff, length + 1)
+                title = buff.value
+                if "Assetto Corsa" in title:
+                    found_hwnd.append(hwnd)
+                    return False  # Stop enumeration
+        return True
+
+    cb = WNDENUMPROC(foreach_window)
+    EnumWindows(cb, 0)
+
+    if found_hwnd:
+        hwnd = found_hwnd[0]
+        ShowWindow(hwnd, 9)  # SW_RESTORE (9)
+        time.sleep(0.2)
+        SetForegroundWindow(hwnd)
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -37,6 +175,7 @@ class VJoyConfig:
     reset_press_ms: int = 80
     reset_cooldown_ms: int = 300
     invert_steering: bool = False
+    use_keyboard_reset: bool = False
 
 
 class VJoyUnavailableError(RuntimeError):
@@ -136,19 +275,40 @@ class PyVJoyController(VJoyController):
         if now - self._last_reset_monotonic < cooldown_sec:
             return
 
+        # Clear any active steering/throttle/brake before resetting
+        self.release_all_inputs()
+
         press_sec = self.config.reset_press_ms / 1000.0
 
-        self._joystick.set_button(self.config.reset_button_id, 1)
-        try:
-            time.sleep(press_sec)
-        finally:
-            self._joystick.set_button(self.config.reset_button_id, 0)
+        if self.config.use_keyboard_reset:
+            # Automatically bring Assetto Corsa to the foreground
+            _focus_ac()
+            time.sleep(0.1)
 
-        self._joystick.set_button(self.config.reset_button_secondary_id, 1)
-        try:
-            time.sleep(press_sec)
-        finally:
-            self._joystick.set_button(self.config.reset_button_secondary_id, 0)
+            # Send Ctrl + N to Restart Session
+            _send_key_combination(VK_LCTRL, SC_LCTRL, VK_N, SC_N, press_sec)
+
+            # Wait for AC to restart the session and load the grid
+            time.sleep(2.5)
+
+            # Send Ctrl + Y to Start/Drive
+            _send_key_combination(VK_LCTRL, SC_LCTRL, VK_Y, SC_Y, press_sec)
+        else:
+            self._joystick.set_button(self.config.reset_button_id, 1)
+            try:
+                time.sleep(press_sec)
+            finally:
+                self._joystick.set_button(self.config.reset_button_id, 0)
+
+            # Wait for AC to restart the session and load the grid (typically 1.5 - 3.0 seconds)
+            time.sleep(2.5)
+
+            self._joystick.set_button(self.config.reset_button_secondary_id, 1)
+            try:
+                time.sleep(press_sec)
+            finally:
+                self._joystick.set_button(self.config.reset_button_secondary_id, 0)
+
         self._last_reset_monotonic = now
 
     def release_all_inputs(self) -> None:
@@ -186,6 +346,7 @@ def load_vjoy_config_from_env() -> VJoyConfig:
         reset_press_ms=_parse_int_env("AC_VJOY_RESET_PRESS_MS", 80),
         reset_cooldown_ms=_parse_int_env("AC_VJOY_RESET_COOLDOWN_MS", 300),
         invert_steering=_parse_bool_env("AC_VJOY_INVERT_STEER", False),
+        use_keyboard_reset=_parse_bool_env("AC_USE_KEYBOARD_RESET", False),
     )
 
 

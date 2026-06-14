@@ -123,26 +123,49 @@ class CircuitLapWrapper(BaseTrackingWrapper):
         termination_reason = None
 
         # 5a. コースアウト終了判定
-        idx = self.last_wp_idx
-        w_left = float(self.wp_wall_left[idx])
-        w_right = float(self.wp_wall_right[idx])
+        # ロード直後の原点座標 [0,0] は除外する。
+        # また、スタートグリッドはレコードライン（ウェイポイント）からズレて配置されるため、
+        # 発車してレコードラインへ合流するまでの猶予として、開始 50 ステップ（5秒間）未満、または車速が 20 km/h 未満の低速時は out_of_bounds 判定を猶予する。
+        car_coords = payload.get("telemetry", {}).get("core", {}).get("carCoordinates", [0.0, 0.0, 0.0])
+        is_loading = (abs(car_coords[0]) < 0.1 and abs(car_coords[2]) < 0.1)
+        speed_kmh = float(payload.get("speedKmh", 0.0))
+        in_grace_period = (self.current_step < 50 or speed_kmh < 20.0)
 
-        # cte > 0 は右側へのズレ、cte < 0 は左側へのズレ
-        if self.cte > (w_right + self.wall_margin) or self.cte < -(w_left + self.wall_margin):
-            terminated = True
-            custom_reward -= 50.0
-            termination_reason = "out_of_bounds"
+        if not is_loading and not in_grace_period:
+            idx = self.last_wp_idx
+            w_left = float(self.wp_wall_left[idx])
+            w_right = float(self.wp_wall_right[idx])
+
+            # cte > 0 は右側へのズレ、cte < 0 は左側へのズレ
+            out_right = self.cte > (w_right + self.wall_margin)
+            out_left = self.cte < -(w_left + self.wall_margin)
+            if out_right or out_left:
+                terminated = True
+                custom_reward -= 50.0
+                termination_reason = "out_of_bounds"
+                
+                # 詳細なデバッグ出力
+                wp_coord = self.wp_coords[idx]
+                print(f"[OOB DEBUG] Step: {self.current_step}")
+                print(f"  Car Coord: [{car_coords[0]:.3f}, {car_coords[1]:.3f}, {car_coords[2]:.3f}]")
+                print(f"  WP Index: {idx} | WP Coord: [{wp_coord[0]:.3f}, {wp_coord[1]:.3f}]")
+                print(f"  CTE: {self.cte:.3f} | Heading Err: {self.heading_err:.3f}")
+                print(f"  Wall Left: {w_left:.3f} | Wall Right: {w_right:.3f} | Margin: {self.wall_margin:.3f}")
+                print(f"  OOB Type: {'Right' if out_right else 'Left'}")
 
         # 5b. 逆走終了判定 (heading_err が 90度を超えた状態が 10ステップ継続)
         if abs(self.heading_err) > (np.pi / 2.0):
             self.reverse_driving_steps += 1
+            if self.reverse_driving_steps >= 3:  # 3ステップ以上続いたらデバッグ出力
+                print(f"[Reverse Driving] Step: {self.current_step} | heading_err: {self.heading_err:.3f} rad ({np.degrees(self.heading_err):.1f} deg) | consecutive: {self.reverse_driving_steps}")
         else:
             self.reverse_driving_steps = 0
 
-        if self.reverse_driving_steps >= 10:
+        if self.reverse_driving_steps >= 10 and not terminated:  # すでに終了済みなら上書きしない
             terminated = True
             custom_reward -= 50.0
             termination_reason = "reverse_driving"
+            print(f"[Reverse Driving TRIGGER] Step: {self.current_step} | heading_err: {self.heading_err:.3f} rad ({np.degrees(self.heading_err):.1f} deg) | WP Index: {self.last_wp_idx}")
 
         # 5c. クラッシュ（ピッチ、G、ヨー）安全判定
         pitch, acc_g_long_abs, acc_g_lat_abs = self._extract_pitch_acc_g(payload)
@@ -158,6 +181,7 @@ class CircuitLapWrapper(BaseTrackingWrapper):
             terminated = True
             custom_reward -= 50.0
             termination_reason = f"unsafe_motion(pitch={pitch:.2f}, g_long={acc_g_long_abs:.2f}, g_lat={acc_g_lat_abs:.2f}, yaw={yaw_rate:.2f})"
+            print(f"[Unsafe Motion] Step: {self.current_step} | pitch={pitch:.2f}, g_long={acc_g_long_abs:.2f}, g_lat={acc_g_lat_abs:.2f}, yaw={yaw_rate:.2f}")
 
         # 5d. スタール判定 (ベース環境から terminated が True で返された場合)
         if terminated and termination_reason is None:
@@ -169,6 +193,10 @@ class CircuitLapWrapper(BaseTrackingWrapper):
         if self.current_step >= self.max_steps and not terminated:
             truncated = True
             custom_reward += 100.0  # 完走ボーナス
+            termination_reason = "lap_completed"
+
+        if terminated or truncated:
+            print(f"[Episode End] Reason: {termination_reason} | Steps: {self.current_step} | Progress: {curr_normalized_pos:.4f}")
 
         # info に追跡用のログを埋め込む
         info["lap_tracking"] = {

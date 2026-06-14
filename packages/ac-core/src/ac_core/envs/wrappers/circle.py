@@ -205,16 +205,23 @@ class GripCircleWrapper(BaseTrackingWrapper):
         custom_reward = base_reward + penalty - action_penalty
 
         # Final termination conditions.
+        termination_reason = None
         if is_spinout and not terminated:
             terminated = True
             custom_reward -= 5.0
+            termination_reason = "spinout"
 
         if terminated and speed_kmh < 3.0:
             custom_reward -= 50.0
+            termination_reason = "stall"
 
         if self.current_step >= self.max_steps and not terminated:
             truncated = True
             custom_reward += 50.0
+            termination_reason = "completed"
+
+        if terminated or truncated:
+            print(f"[Episode End] Reason: {termination_reason} | Steps: {self.current_step}")
 
         # Add to info dict for logging
         info["speed_reward"] = speed_reward

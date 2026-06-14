@@ -100,19 +100,24 @@ class BaseTrackingWrapper(gym.Wrapper):
             self.observation_space = spaces.Box(low=low, high=high, dtype=np.float32)
 
     def _calculate_wp_angles(self) -> np.ndarray:
-        """各ウェイポイントの進行方向ベクトルから、北(Zプラス)を0とした時計回り角度を事前計算する。"""
+        """各ウェイポイントの進行方向ベクトルから、北(Zプラス)を0とした反時計回り角度を事前計算する。
+
+        ACのheading慣習: 北(Z+)=0, 西(X-)=+pi/2, 東(X+)=-pi/2 (反時計回り正)
+        ログ実測で確認: 東向き移動時にheadingが負になる。
+        atan2(-dX, dZ) でACのheadingと同じ符号規則を再現する。
+        """
         num_pts = len(self.wp_coords)
         angles = np.zeros(num_pts, dtype=np.float32)
         for i in range(num_pts):
             p1 = self.wp_coords[i]
             p2 = self.wp_coords[(i + 1) % num_pts]
             diff = p2 - p1
-            # atan2(x, y) で、y が前後(Z), x が左右(X) に対応。
-            # x > 0のとき角度 pi/2, y > 0のとき角度 0.0 となり、ACのheading（時計回り）と一致する。
-            angles[i] = np.arctan2(diff[0], diff[1])
+            # ACのheadingは反時計回り正: 北=0, 西=+pi/2, 東=-pi/2
+            # atan2(-dX, dZ) で同じ符号規則を再現
+            angles[i] = np.arctan2(-diff[0], diff[1])
         return angles
 
-    def _get_tracking_observation(self, base_obs: np.ndarray, payload: dict) -> np.ndarray:
+    def _get_tracking_observation(self, base_obs: np.ndarray, payload: dict, force_local: bool = False) -> np.ndarray:
         """現在のテレメトリデータから追従状態を計算し、観測値を拡張する。"""
         core = payload.get("telemetry", {}).get("core", {})
         phase_b = payload.get("telemetry", {}).get("phaseB", {})
@@ -126,9 +131,24 @@ class BaseTrackingWrapper(gym.Wrapper):
         car_heading = float(phase_b.get("heading", payload.get("heading", 0.0)))
 
         # 3. 最近傍ウェイポイントの検索 (局所探索)
+        prev_idx = self.last_wp_idx
         self.last_wp_idx = find_nearest_waypoint(
-            car_pos, self.wp_coords, last_idx=self.last_wp_idx, search_window=100
+            car_pos, self.wp_coords, last_idx=self.last_wp_idx, search_window=100, force_local=force_local
         )
+
+        # 急激なインデックスのジャンプを検出してデバッグ警告を出力
+        # (環状コースの末尾から先頭への跨ぎを考慮)
+        idx_diff = abs(self.last_wp_idx - prev_idx)
+        num_wps = len(self.wp_coords)
+        if idx_diff > num_wps / 2:
+            idx_diff = num_wps - idx_diff
+        
+        # 最初の reset 時 (prev_idx=0) は除外
+        if idx_diff > 10 and prev_idx != 0:
+            step_str = str(getattr(self, 'current_step', 'unknown'))
+            print(f"[Waypoint Jump Warning] Step: {step_str} | "
+                  f"Index jumped by {idx_diff} ({prev_idx} -> {self.last_wp_idx}) | "
+                  f"Car Pos: [{car_pos[0]:.2f}, {car_pos[1]:.2f}] | force_local: {force_local}")
 
         idx_near = self.last_wp_idx
         idx_next = (idx_near + 1) % len(self.wp_coords)
@@ -179,17 +199,31 @@ class BaseTrackingWrapper(gym.Wrapper):
         if isinstance(obs_tuple, tuple):
             obs, info = obs_tuple
             payload = info.get("payload", {})
-            ext_obs = self._get_tracking_observation(obs, payload)
+            ext_obs = self._get_tracking_observation(obs, payload, force_local=False)
+            
+            # リセット時の初期位置追跡のデバッグプリント
+            core = payload.get("telemetry", {}).get("core", {})
+            coords = core.get("carCoordinates", [0.0, 0.0, 0.0])
+            print(f"[Reset Tracking] Initial Car Pos: [{coords[0]:.3f}, {coords[2]:.3f}] | "
+                  f"Selected WP Index: {self.last_wp_idx} | CTE: {self.cte:.3f}")
+                  
             return ext_obs, info
         else:
             # 引数なしフォールバック
             payload = self.env.unwrapped._read_payload()
-            return self._get_tracking_observation(obs_tuple, payload)
+            ext_obs = self._get_tracking_observation(obs_tuple, payload, force_local=False)
+            
+            core = payload.get("telemetry", {}).get("core", {})
+            coords = core.get("carCoordinates", [0.0, 0.0, 0.0])
+            print(f"[Reset Tracking] Initial Car Pos: [{coords[0]:.3f}, {coords[2]:.3f}] | "
+                  f"Selected WP Index: {self.last_wp_idx} | CTE: {self.cte:.3f}")
+                  
+            return ext_obs
 
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
         payload = info.get("payload", {})
-        ext_obs = self._get_tracking_observation(obs, payload)
+        ext_obs = self._get_tracking_observation(obs, payload, force_local=True)
 
         # デバッグやカスタム報酬のために、情報を info ディレクトリに追加
         info["tracking"] = {
